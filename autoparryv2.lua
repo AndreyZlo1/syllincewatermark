@@ -10,7 +10,7 @@ local _C = {}
 local _D = {}
 
 local Config = {
-	Version       = "A63",
+	Version       = "A66",
 	Enabled       = false,
 	Mode          = "Perfect",
 	SpecConsumeWindow = 0.45, -- A46: баф скорости (Jin ElectricWind/Zanshin) снимается на старте удара; помним снятое значение столько секунд
@@ -523,6 +523,7 @@ _D.COUNTER_STANCE = {
 }
 
 function _C.counterStanceFor(sl)
+	LPH_ATTRIBUTES(VM(NONE))
 	return _D.COUNTER_STANCE[sl]
 end
 
@@ -533,6 +534,7 @@ local function counterStanceWindow(cs)
 end
 
 function _C.isCounterStance(info, id)
+	LPH_ATTRIBUTES(VM(NONE))
 	if not info or info.t ~= "M2" then return nil end
 	local sl = string.lower(tostring(info.s or "")):gsub("[%s_%-]", "")
 	local cs = _C.counterStanceFor(sl)
@@ -746,7 +748,7 @@ local V93 = {
 	boxingM2Contacts = { 0.6000000, 1.0500000 },
 	ownM1Info = { t = "M1", s = "Basic" },
 	ownM2Info = { t = "M2", s = "Basic", mom = false, variant = nil },
-	sortByContact = function(a, b) return a.contactAbs < b.contactAbs end,
+	sortByContact = function(a, b) LPH_ATTRIBUTES(VM(NONE)) return a.contactAbs < b.contactAbs end,
 	dodgeParams = nil,
 	dodgeChar = nil,
 	lastWall = nil,
@@ -1105,6 +1107,7 @@ local blockStamina = function()
 end
 
 function _C.ownerOf(animator)
+	LPH_ATTRIBUTES(VM(NONE))
 	local p = animator.Parent
 	if p and (p:IsA("Humanoid") or p:IsA("AnimationController")) then return p.Parent end
 	return p
@@ -1347,6 +1350,7 @@ _C.hbMeta = function(part)
 end
 
 local function watchHitboxFolder(folder)
+	LPH_ATTRIBUTES(VM(NONE))
 	if folder == V93.hbWatched then return end
 	V93.hbWatched = folder
 	local kids, n = V93.hbKids, 0
@@ -2305,6 +2309,7 @@ local willHitMe = function(th)
 	end
 
 function _C.nextCombo(attacker)
+	LPH_ATTRIBUTES(VM(NONE))
 	local now = os.clock()
 	local c = ComboState[attacker]
 	local isFresh = (c == nil)
@@ -2329,6 +2334,7 @@ end
 local GameData = { cfg = nil, cau = nil, cu = nil, resolved = false }
 
 local function loadGameModules()
+	LPH_ATTRIBUTES(VM(NONE))
 	if GameData.resolved then return end
 	local now = os.clock()
 	if (now - (GameData.lastTry or -1)) < 0.25 then return end
@@ -2414,6 +2420,7 @@ _C.SpecHist = setmetatable({}, { __mode = "k" })
 -- A46: SpecAttackSpeedMultiplier (Jin ElectricWind x1.35 / Zanshin x1.4) выставляет сервер и снимает на старте удара.
 -- Кэш на 8с держал aMult=0.95 весь баф; на детекте атрибут уже может быть снят -> помним снятое значение.
 _C.specRecent = function(model)
+	LPH_ATTRIBUTES(VM(NONE))
 	local h = _C.SpecHist[model]
 	if h and (os.clock() - h.t) < (Config.SpecConsumeWindow or 0.45) then return h.v end
 	return nil
@@ -2609,8 +2616,8 @@ local function heightDiag(model)
 	return attrHeight, bodyScale, modelHeight
 end
 
-_C.styleFn  = function(m) return GameData.cau.GetCombatStyleForCharacter(m) end
-_C.styleAttr = function(m) return m:GetAttribute("CombatStyle") end
+_C.styleFn  = function(m) LPH_ATTRIBUTES(VM(NONE)) return GameData.cau.GetCombatStyleForCharacter(m) end
+_C.styleAttr = function(m) LPH_ATTRIBUTES(VM(NONE)) return m:GetAttribute("CombatStyle") end
 _C.styleCache = setmetatable({}, { __mode = "k" })
 local styleOf = function(model)
 	LPH_ATTRIBUTES(VM(NONE))
@@ -2675,7 +2682,15 @@ local function indexAllAnims()
 	if anims then
 		local combat = anims:FindFirstChild("Combat")
 		if combat then
-			for _, styleFolder in ipairs(combat:GetChildren()) do
+			-- A66: при UpdateGates.Taekwondo/Capoeira игра берёт клипы из Animations/Reworks/<Style>Anims (CombatAnimationUtils.GetCombatAnimsFolder);
+			-- 1stM1..4thM1 и M2 там с новыми asset id. Без этого они попадали только в общий скан без style/combo (combo угадывался по стрику,
+			-- у Capoeira c4 +267мс контакт, стиль брался из CombatStyle, который на первых кадрах читает Basic).
+			local folders = combat:GetChildren()
+			local rework = anims:FindFirstChild("Reworks")
+			if rework then
+				for _, rf in ipairs(rework:GetChildren()) do folders[#folders + 1] = rf end
+			end
+			for _, styleFolder in ipairs(folders) do
 				if styleFolder:IsA("Folder") then
 					local isStyleFolder = styleFolder:FindFirstChild("M2") ~= nil
 						or styleFolder:FindFirstChild("1stM1") ~= nil
@@ -2783,6 +2798,7 @@ local function isBoxingStyle(style)
 end
 
 local function styleM2MultiHitCount(style)
+	LPH_ATTRIBUTES(VM(NONE))
 	loadGameModules()
 	local sk = string.lower(tostring(style or "")):gsub("[%s_%-]", "")
 	sk = sk:gsub("anims$", ""):gsub("animations$", "")
@@ -2804,6 +2820,7 @@ local function styleM2MultiHitCount(style)
 end
 
 local function boxingM2ContactTable()
+	LPH_ATTRIBUTES(VM(NONE))
 	loadGameModules()
 	local first, second = 0.43, 1.05
 	local mc = V93.boxingM2Contacts
@@ -2857,6 +2874,12 @@ local resolveInfo = function(id, model)
 	if rk == "M1" or rk == "M2" then kind = rk end
 	local style = (entry and entry.style) or (legacy and legacy.s) or styleOf(model) or "Basic"
 	local cfgKey = _C.cfgStyleKey(style, model)
+	-- A65: Perfect Copy V2 в воздухе бьёт отдельным клипом M2Aerial (ключ @aerial: M2HitboxDelay 0.1, 3 удара 0.1/0.267/0.45);
+	-- ключ @awakened дал бы 0.35 и однократный граб. Атрибут AwakenedAerialM2 ставит сервер (в клиентском дампе его писателя нет),
+	-- поэтому ключ берём по имени клипа, которое в индексе уже есть.
+	if entry.kind == "M2" and entry.name == "M2Aerial" and type(cfgKey) == "string" and cfgKey:sub(-9) == "@awakened" then
+		cfgKey = cfgKey:sub(1, -10) .. "@aerial"
+	end
 	local variant = nil
 	if kind == "M2" then
 		local clipVar = (_D.ALI_M2_BY_ID and id and _D.ALI_M2_BY_ID[id])
@@ -2982,6 +3005,7 @@ _C.logUnknownSwing = function(now, id, model, info)
 end
 
 _C.attackerSprinting = function(model, hrp)
+	LPH_ATTRIBUTES(VM(NONE))
 	if model and model:GetAttribute("Sprinting") then return true end
 	local p = hrp
 	if not p and model then p = model:FindFirstChild("HumanoidRootPart") end
@@ -3091,6 +3115,7 @@ local function hitTimeline(info, combo, mult, contactBase)
 end
 
 local function markAttackStreak(name, kind, style, info)
+	LPH_ATTRIBUTES(VM(NONE))
 	local streak = V93.m1Streak
 	if kind == "M1" then
 		streak[name] = (streak[name] or 0) + 1
@@ -3148,9 +3173,10 @@ local function animToWall(animDelta, track, aMult, animContact)
 end
 
 
-_C.fwdFn = function(st, k) return GameData.cfg.GetStyleHitboxForwardOffset(st, k) end
+_C.fwdFn = function(st, k) LPH_ATTRIBUTES(VM(NONE)) return GameData.cfg.GetStyleHitboxForwardOffset(st, k) end
 _C.fwdCache = {}
 _C.grabOffFn = function(st)
+	LPH_ATTRIBUTES(VM(NONE))
 	local cfg = GameData.cfg
 	if not cfg or not cfg.GetStyleNumber then return 0 end
 	return cfg.GetStyleNumber(st, "M2GrabTargetForwardOffset", 0)
@@ -3173,6 +3199,7 @@ _C.isGrabStyle = function(st)
 	return false
 end
 _C.applyGrabSwingSpeed = function(info, track, hitTL)
+	LPH_ATTRIBUTES(VM(NONE))
 	if not info or info.t ~= "M2" or type(hitTL) ~= "number" then return hitTL end
 	local cfg = GameData.cfg
 	if not (cfg and cfg.GetStyleNumber) then return hitTL end
@@ -3340,6 +3367,7 @@ local function getHandler()
 end
 
 function registryKind(model, id)
+	LPH_ATTRIBUTES(VM(NONE))
 	if not model then return nil end
 	if #AnimLib.handlers == 0 then getHandler() end
 	for _, h in ipairs(AnimLib.handlers) do
@@ -3392,23 +3420,39 @@ end
 
 local function resolveBlockAnim()
 	LPH_ATTRIBUTES(VM(NONE))
-	if AnimLib.blockAnim and AnimLib.blockAnim.Parent then return AnimLib.blockAnim end
-	local a
+	-- A65: кэш ключуется папкой анимаций ТЕКУЩЕГО стиля (игра делает так же: u2[style] в Block.lua). Раньше AnimLib.blockAnim жил, пока
+	-- жив сам Animation-инстанс, и после смены стиля/слота играла поза Blocking СТАРОГО стиля; fallback ниже (поиск первого "Blocking" по
+	-- всему дереву Animations) брал вообще произвольный стиль.
+	local folder
 	pcall(function()
 		local shared = ReplicatedStorage:FindFirstChild("Shared")
 		local utils  = shared and shared:FindFirstChild("Utils")
 		local mod    = utils and utils:FindFirstChild("CombatAnimationUtils")
 		if mod then
-			local CAU = require(mod)
-			local folder = CAU.GetCombatAnimsFolderForPlayer(LocalPlayer)
-			if folder then a = folder:FindFirstChild("Blocking") end
+			folder = require(mod).GetCombatAnimsFolderForPlayer(LocalPlayer)
 		end
 	end)
+	local cached = AnimLib.blockAnim
+	if cached and cached.Parent and (not folder or AnimLib.blockFolder == folder) then return cached end
+	local a
+	if folder then a = folder:FindFirstChild("Blocking") end
 	if not a then
 		local anims = ReplicatedStorage:FindFirstChild("Animations") or ReplicatedStorage:FindFirstChild("Animations_Folder")
 		if anims then a = findAnimByName(anims, "Blocking") end
 	end
-	AnimLib.blockAnim = a
+	if a ~= cached then
+		-- стиль сменился: трек старой позы гасим и забываем, иначе playBlockAnim ниже переиспользует его
+		local oldTr = AnimLib.tracks.Blocking
+		if oldTr then
+			pcall(function() oldTr:Stop(0) end)
+			pcall(function() oldTr:Destroy() end)
+			AnimLib.tracks.Blocking = nil
+		end
+		if Config.TraceDiag and cached then
+			diagTrace("BLOCK-ANIM-RESET t=%.2f style folder changed → %s", os.clock(), tostring(a and a:GetFullName() or "nil"))
+		end
+	end
+	AnimLib.blockAnim, AnimLib.blockFolder = a, folder
 	return a
 end
 
@@ -3583,9 +3627,14 @@ local sendActivate = function(tsServer, stunTap)
 		playBlockAnim()
 	end
 	local ts = tsServer or Workspace:GetServerTimeNow()
+	-- A66: клиент игры шлёт Activated третьим аргументом id нажатия (Block.lua: u14 = u14 or ServerTimeNow; сбрасывается в Unblock/CharacterAdded).
+	-- Gates.ParryPress в живом UpdateGates пока false, но аргумент уходит безусловно. Шлём так же, чтобы пакет не отличался от клиентского.
+	local stamp = spoofStamp(ts)
+	if State.pressChar ~= c then State.pressId, State.pressChar = nil, c end
+	if not State.pressId then State.pressId = stamp end
 	ServerRemote:FireServer(
 		{ Type = "Combat", Action = "Block", Func = "Activated" },
-		spoofStamp(ts)
+		stamp, State.pressId
 	)
 	return true
 end
@@ -3597,6 +3646,7 @@ local sendDeactivate = function(force)
 	State.lastDeact = now
 	local c = localChar()
 	if c then c:SetAttribute("Blocking", nil) end
+	State.pressId = nil -- A66: Block.Unblock() у игры обнуляет id нажатия
 	ServerRemote:FireServer({ Type = "Combat", Action = "Block", Func = "Deactivated" })
 	State.guardUp = false
 	stopBlockAnim()
@@ -4871,6 +4921,7 @@ function State.ap.getM1()
 end
 
 function State.ap.trackOwners()
+	LPH_ATTRIBUTES(VM(NONE))
 	local g = getgenv()
 	local r = rawget(g, "__V0_COMBAT_TRACK_OWNERS")
 	if type(r) ~= "table" then
@@ -5421,6 +5472,22 @@ State.ap.tryInterrupt = function(now, th, threatCount)
 	return true
 end
 
+-- A66: M1.lua теперь: OnM1Activated() = trySwing(), а trySwing первой строкой выходит при выключенном Gates.SwingPrediction (в живом UpdateGates он false);
+-- единственный Fire("M1","ServerCheck") сидит внутри trySwing. Живой клик у игры = CombatInputReplication → M1.Hold("Start") → Fire("M1","HoldActivated"),
+-- отпускание → Hold("Stop"). Свинг ведёт сервер (клиент получает OnHoldSwing). Тап этим же вызовом — единственный путь, который работает при выключенном гейте.
+function State.ap.swingPredictionOn()
+	local cfg = GameData.cfg
+	local g = cfg and cfg.Gates
+	return g ~= nil and g.SwingPrediction == true
+end
+
+function State.ap.holdTap(m1)
+	if type(m1) ~= "table" or type(m1.Hold) ~= "function" then return false end
+	if not pcall(m1.Hold, "Start") then return false end
+	task.delay(Config.AP_HoldTapSecs or 0.12, function() pcall(m1.Hold, "Stop") end)
+	return true
+end
+
 function State.ap.fireM1(model, why, priority, dropGuard)
 		local ap = State.ap
 		local now = os.clock()
@@ -5447,6 +5514,9 @@ function State.ap.fireM1(model, why, priority, dropGuard)
 		else
 			pcall(function() m1.OnM1Activated() end)
 			swung = true
+		end
+		if not swung and not ap.swingPredictionOn() then
+			swung = ap.holdTap(m1)
 		end
 		if swung then
 			State.status      = "AUTO-M1"
@@ -5475,10 +5545,12 @@ function State.ap.testSwing()
 	elseif ap.tryM1Fn then
 		local r; local s = pcall(function() r = ap.tryM1Fn() end); ok = s and r == true
 	end
+	if not ok and not ap.swingPredictionOn() then ok = ap.holdTap(ap.getM1()) end
 	return combo, ok
 end
 
 function State.ap.onPerfectParry(attackerName, kind, th)
+	LPH_ATTRIBUTES(VM(NONE))
 	if Config.AP_PunishOnParry == false then return end
 	local model = th and th.attackerModel
 	if not (model and model.Parent) then
@@ -6184,6 +6256,7 @@ local serverAttackProof = function(model)
 end
 
 local function reachLimit(kind, approaching, info, model, ownerName)
+	LPH_ATTRIBUTES(VM(NONE))
 	local ck = info and (info.cfgKey or styleKey(info.s)) or nil
 	local sz = _C.boxSize(ownerName, kind, ck, false, model)
 	local off = (ck and styleForward(ck, kind)) or ((kind == "M2") and 3 or 4)
@@ -8656,6 +8729,7 @@ local schedulerStep = function(now)
 end
 
 local function parseEvent(ev)
+	LPH_ATTRIBUTES(VM(NONE))
 	local kind = ev:match("^(M%d)")
 	if not kind then return nil end
 	local rest = ev:sub(#kind + 1)
@@ -8667,12 +8741,14 @@ local function parseEvent(ev)
 end
 
 local function outcomeTypeMatches(recType, kind)
+	LPH_ATTRIBUTES(VM(NONE))
 	if recType == kind then return true end
 	if kind == "M2" and recType == "SKILL" then return true end
 	return false
 end
 
 local function onOutcome(attacker, result, kind, eventClock)
+	LPH_ATTRIBUTES(VM(NONE))
 	local q = Pending[attacker]
 	local rec, looseRec, followUp
 	if q then
@@ -8956,6 +9032,7 @@ local cachedAnimId = function(anim)
 end
 
 local function cachedOwner(animator)
+	LPH_ATTRIBUTES(VM(NONE))
 	local now = os.clock()
 	local rec = _C.ownerCache[animator]
 	if rec and (now - rec.t) < _C.OWNER_TTL then return rec end
@@ -9007,6 +9084,7 @@ _C.hookAttrEdges = function(model)
 	V93.attrEdge[model] = rec
 	local function bind(attr, kind)
 		model:GetAttributeChangedSignal(attr):Connect(function()
+			LPH_ATTRIBUTES(VM(NONE))
 			if Config.DeepDiag and (kind == "M1" or kind == "M2") then
 				local ref
 				for i = #Threats, 1, -1 do
@@ -9048,6 +9126,7 @@ _C.hookAttrEdges = function(model)
 	bind("M1", "M1"); bind("M2", "M2"); bind("CombatAttacking", "CA")
 	rec.spec = model:GetAttribute("SpecAttackSpeedMultiplier")
 	model:GetAttributeChangedSignal("SpecAttackSpeedMultiplier"):Connect(function()
+		LPH_ATTRIBUTES(VM(NONE))
 		local nw = model:GetAttribute("SpecAttackSpeedMultiplier")
 		local old = rec.spec
 		rec.spec = nw
@@ -9187,22 +9266,41 @@ _C.WindupPending = {}
 -- A47: StyleCritWindup(attacker, mult) приходит в пределах +-4мс от детекта анимации (логи A46: Jin 0.9138 / 1.2336 = x1.35 ElectricWind,
 -- 1.02 / 1.377; Wrestling 0.7558 = mult*0.75; Giovanna 0.9538 = aMult). SpecAttackSpeedMultiplier при этом не менялся (spec=nil, SPEC-ATTR=0):
 -- бафа в атрибутах клиента нет, единственный источник — это событие. Оно бывает раньше создания угрозы -> буфер WindupPending.
-_C.retimeStrike = function(th, m, now)
+_C.retimeStrike = function(th, m, now, m2, split)
+	LPH_ATTRIBUTES(VM(NONE))
 	local prevTL = th.hitTL
 	local cfg = GameData.cfg
 	local key = th.cfgKey or th.style
 	local newTL
+	-- A66: StyleCritWindup теперь (attacker, mult, mult2, split): до позиции split (сек. анимации) клип идёт со скоростью mult, дальше mult2.
+	-- Клиент игры считает так же (CritCinematicFx.Windup remap: split/mult + (t-split)/mult2). Игра замедляет M2 с контактом раньше
+	-- CombatConfig.M2.MinWindup (0.4с, pace() в M2.lua) и после первого контакта возвращает скорость, поэтому 2-й и дальше удары лежат
+	-- не на (di+extra)/mult, а на split/mult + (di+extra-split)/mult2.
+	local phased = type(m2) == "number" and type(split) == "number" and split > 0
+	local function capM(v)
+		if cfg and cfg.CapStyleM2HeightSpeed then
+			local ok, c = pcall(cfg.CapStyleM2HeightSpeed, key, v)
+			if ok and type(c) == "number" and c > 0.05 then return c end
+		end
+		return v
+	end
+	local extra = (cfg and type(cfg.Shared) == "table" and type(cfg.Shared.HitboxWindupExtra) == "number") and cfg.Shared.HitboxWindupExtra or 0.012
+	local function remapTL(di)
+		local p = di + extra
+		local mc = capM(m)
+		if phased and split < p then
+			return split / math.max(0.05, mc) + (p - split) / math.max(0.05, capM(m2))
+		end
+		if cfg and cfg.GetScaledHitboxDelay then return cfg.GetScaledHitboxDelay(di, mc) end
+		return p / math.max(0.05, mc)
+	end
 	if (th.group and th.group.second ~= nil) or th.strike == 2 then
 		local d = cfg and cfg.GetStyleM2MultiHitDelays and cfg.GetStyleM2MultiHitDelays(key)
 		local di = type(d) == "table" and d[th.strike or 1] or nil
-		if type(di) == "number" then
-			local mc = m
-			if cfg.CapStyleM2HeightSpeed then
-				local ok, v = pcall(cfg.CapStyleM2HeightSpeed, key, m)
-				if ok and type(v) == "number" and v > 0.05 then mc = v end
-			end
-			newTL = cfg.GetScaledHitboxDelay and cfg.GetScaledHitboxDelay(di, mc) or ((di + 0.012) / mc)
-		end
+		if type(di) == "number" then newTL = remapTL(di) end
+	elseif phased and cfg and cfg.GetStyleM2HitboxDelay then
+		local ok, d1 = pcall(cfg.GetStyleM2HitboxDelay, key, th.mom, th.variant)
+		if ok and type(d1) == "number" then newTL = remapTL(d1) end
 	end
 	if not newTL then
 		newTL = hitTimeline({ t = "M2", s = th.style, cfgKey = th.cfgKey, mom = th.mom, id = th.id, variant = th.variant,
@@ -9212,19 +9310,26 @@ _C.retimeStrike = function(th, m, now)
 	local old = th.attackMult or 1
 	th.windupMult = m
 	th.attackMult = m
+	th.windupM2, th.windupSplit = phased and m2 or nil, phased and split or nil
 	th.hitTL, th.hitTLReal = newTL, newTL
 	th.contact0 = math.max(0, (th.contact0 or 0) + animToWall(newTL - (prevTL or newTL), th.track, m, newTL))
 	th.contactAbs = th.detectClock + th.contact0
 	if th.rec then th.rec.hitTL = newTL; th.rec.contact = th.contact0 end
 	if math.abs(newTL - (prevTL or newTL)) > 0.025 then th.pressed = nil end
-	diagPush("CRIT-RETIME t=%.3f %s M2 s%d mult %.3f→%.3f hitTL %.0f→%.0fms contactIn=%+.0fms", now, tostring(th.name), th.strike or 1, old, m,
+	diagPush("CRIT-RETIME t=%.3f %s M2 s%d mult %.3f→%.3f%s hitTL %.0f→%.0fms contactIn=%+.0fms", now, tostring(th.name), th.strike or 1, old, m,
+		phased and string.format(" m2=%.3f split=%.0fms", m2, split * 1000) or "",
 		(prevTL or 0) * 1000, newTL * 1000, (th.contactAbs - now) * 1000)
 	return true
 end
-_C.onCritWindup = function(ev, attackerName, arg)
+_C.onCritWindup = function(ev, attackerName, arg, arg2, arg3)
+	LPH_ATTRIBUTES(VM(NONE))
 	if type(attackerName) ~= "string" then return end
 	local now = os.clock()
-	local okArg = type(arg) == "number" and arg == arg and arg >= 0.4 and arg <= 3
+	-- A66: нижняя граница 0.4 → 0.3: игра замедляет M2 с контактом раньше 0.4с (mult = (delay+extra)/0.4, у Jason/Ryu/Hikaken ~0.58-0.71, у Scarecrow 0.455)
+	local okArg = type(arg) == "number" and arg == arg and arg >= 0.3 and arg <= 3
+	local m2 = (okArg and type(arg2) == "number" and arg2 == arg2 and arg2 >= 0.25 and arg2 <= 3) and arg2 or nil
+	local split = (m2 and type(arg3) == "number" and arg3 == arg3 and arg3 > 0 and arg3 <= 2.5) and arg3 or nil
+	if not split then m2 = nil end
 	local seen, applied = false, 0
 	for i = #Threats, 1, -1 do
 		local t = Threats[i]
@@ -9232,26 +9337,27 @@ _C.onCritWindup = function(ev, attackerName, arg)
 			seen = true
 			if ev == "StyleCritWindup" and okArg and Config.CritWindupRetime ~= false and not t.windupMult then
 				local multi = (t.group and t.group.second ~= nil) or t.strike == 2
-				if multi or math.abs(arg / (t.attackMult or 1) - 1) >= 0.04 then
-					if _C.retimeStrike(t, arg, now) then applied = applied + 1 end
+				if multi or m2 or math.abs(arg / (t.attackMult or 1) - 1) >= 0.04 then
+					if _C.retimeStrike(t, arg, now, m2, split) then applied = applied + 1 end
 				end
 			end
 		end
 	end
 	if ev == "StyleCritWindup" and okArg then
-		_C.WindupPending[attackerName] = (not seen) and { m = arg, t = now } or nil
+		_C.WindupPending[attackerName] = (not seen) and { m = arg, m2 = m2, split = split, t = now } or nil
 	end
-	diagPush("CRIT-EVT t=%.3f %s %s arg=%s threat=%s applied=%d", now, ev, attackerName, tostring(arg), seen and "yes" or "no", applied)
+	diagPush("CRIT-EVT t=%.3f %s %s arg=%s m2=%s split=%s threat=%s applied=%d", now, ev, attackerName, tostring(arg), tostring(arg2), tostring(arg3), seen and "yes" or "no", applied)
 end
 _C.consumeWindup = function(th, name, now)
+	LPH_ATTRIBUTES(VM(NONE))
 	local p = _C.WindupPending[name]
 	if not p or th.kind ~= "M2" then return end
 	_C.WindupPending[name] = nil
 	if now - p.t > 0.30 or Config.CritWindupRetime == false then return end
 	local second = th.group and th.group.second
-	if second or math.abs(p.m / (th.attackMult or 1) - 1) >= 0.04 then
-		_C.retimeStrike(th, p.m, now)
-		if second then _C.retimeStrike(second, p.m, now) end
+	if second or p.m2 or math.abs(p.m / (th.attackMult or 1) - 1) >= 0.04 then
+		_C.retimeStrike(th, p.m, now, p.m2, p.split)
+		if second then _C.retimeStrike(second, p.m, now, p.m2, p.split) end
 	end
 end
 
@@ -9262,6 +9368,7 @@ task.spawn(function()
 	if not ure then dbg("CombatBroadcastURE not found — calibration off"); return end
 	local myName = LocalPlayer.Name
 	ure.OnClientEvent:Connect(function(eventName, attacker, victim, ...)
+		LPH_ATTRIBUTES(VM(NONE))
 		if type(eventName) ~= "string" then return end
 		if eventName == "StyleEvasiveCounter" then
 			if attacker ~= myName then return end
@@ -9337,7 +9444,7 @@ task.spawn(function()
 			return
 		end
 		if eventName == "StyleCritWindup" or eventName == "MishimaCritCast" then
-			_C.onCritWindup(eventName, attacker, victim)
+			_C.onCritWindup(eventName, attacker, victim, ...)
 			return
 		end
 		local kind, result = parseEvent(eventName)
@@ -9540,6 +9647,7 @@ end
 
 
 local classifyCombat = function(a)
+	LPH_ATTRIBUTES(VM(NONE))
 	if type(a) ~= "table" or a.Type ~= "Combat" then return nil end
 	if a.Action == "M1" or a.Action == "M2" then return "attack" end
 	if a.Action == "Evasive" then return "dash" end
@@ -9559,6 +9667,7 @@ local function desyncMag()
 end
 
 local function captureIdleId(animator)
+	LPH_ATTRIBUTES(VM(NONE))
 	local myHRP = localHRP()
 	local speed = 0
 	if myHRP then
@@ -9573,7 +9682,7 @@ local function captureIdleId(animator)
 			pcall(function() tid = tonumber(tostring(t.Animation.AnimationId):match("(%d+)")) end)
 			pcall(function() looped = t.Looped end)
 			pcall(function() w = t.WeightCurrent end)
-			if tid and looped and not _D.AttackIds[tid] then
+			if tid and looped and not _D.AttackIds[tid] and not _D.BlockIds[tid] and t ~= _C.decoyTrack and t ~= _C.testTrack then
 				if not bestW or w > bestW then best, bestW = tid, w end
 			end
 		end
@@ -9583,8 +9692,12 @@ local function captureIdleId(animator)
 end
 
 local function getIdleDecoy(animator)
+	LPH_ATTRIBUTES(VM(NONE))
 	local id = captureIdleId(animator) or Config.DesyncDecoyId or 507766388
 	if _C.decoyId ~= id then
+		-- A65: смена idle-id (смена стиля/слота, V2) -- СТАРЫЙ decoy-трек надо остановить. Раньше его просто забывали (decoyTrack = nil),
+		-- и он оставался играть на top-priority с весом 0.92 до конца сессии: поза старого стиля поверх всех анимаций.
+		pcall(function() if _C.decoyTrack then _C.decoyTrack:Stop(0.1) end end)
 		_C.decoyId    = id
 		_C.decoyTrack = nil
 		pcall(function()
@@ -9653,12 +9766,14 @@ function toggleDesyncTest()
 		local autoEvery = 0.5
 		pcall(function() local L = _C.testTrack.Length; if type(L) == "number" and L > 0.15 then autoEvery = L * 0.92 end end)
 		local function replayInterval()
+			LPH_ATTRIBUTES(VM(NONE))
 			local hz = tonumber(Config.DesyncSendHz) or 0
 			if hz > 0 then return 1 / hz end
 			return autoEvery
 		end
 		local nextReplay = os.clock() + replayInterval()
 		_D.DesyncTest.conn = RunService.Heartbeat:Connect(function()
+			LPH_ATTRIBUTES(VM(NONE))
 			if not _D.DesyncTest.on or not _C.testTrack then return end
 			pcall(function()
 				_C.testTrack.Priority = topPrio
@@ -9683,6 +9798,7 @@ getgenv().AP_DESYNC_TEST = toggleDesyncTest
 _D.DZ = {}
 do
 local function localAnimator()
+	LPH_ATTRIBUTES(VM(NONE))
 	local ch = LocalPlayer.Character
 	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
 	return hum and hum:FindFirstChildOfClass("Animator")
@@ -9707,6 +9823,7 @@ local function startIdleMask()
 	local wgt = Config.DesyncClientVisible and 1 or 0.92
 	pcall(function() track.Priority = topPrio; track.Looped = true; track:Play(0.2); track:AdjustWeight(wgt, 0.1) end)
 	_D.IdleMask.conn = RunService.Heartbeat:Connect(function()
+		LPH_ATTRIBUTES(VM(NONE))
 		local an = localAnimator(); if not an then return end
 		local tr = getIdleDecoy(an); if not tr then return end
 		pcall(function()
@@ -9764,9 +9881,10 @@ getgenv().AP_DESYNC_MODE = _D.DZ.cycleDesyncMode
 _D.IV = {}
 do
 	local RS = RunService
-	local function char()      return LocalPlayer.Character end
-	local function humanoid()  local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
+	local function char()      LPH_ATTRIBUTES(VM(NONE)) return LocalPlayer.Character end
+	local function humanoid()  LPH_ATTRIBUTES(VM(NONE)) local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
 	local function rootOf()
+		LPH_ATTRIBUTES(VM(NONE))
 		local c = char()
 		return c and (c:FindFirstChild("HumanoidRootPart") or (humanoid() and humanoid().RootPart))
 	end
@@ -9812,6 +9930,7 @@ do
 		Inv.bindKey = "AP_Invisible_" .. tostring(math.random(1e6, 9e6))
 		pcall(function()
 			RS:BindToRenderStep(Inv.bindKey, 0, function()
+				LPH_ATTRIBUTES(VM(NONE))
 				local r = rootOf()
 				if r and Inv.oldcf then
 					r.CFrame = Inv.oldcf
@@ -9821,6 +9940,7 @@ do
 		end)
 
 		Inv.hb = RS.Heartbeat:Connect(function()
+			LPH_ATTRIBUTES(VM(NONE))
 			if not Inv.enabled then return end
 			local r = rootOf(); local hum = humanoid()
 			if not r or not hum then return end
@@ -9973,6 +10093,7 @@ end
 task.spawn(function()
 	local check = (type(checkcaller) == "function") and checkcaller or nil
 	local function interceptFire(self, oldFire, ...)
+		LPH_ATTRIBUTES(VM(NONE))
 		if self ~= ServerRemote then return oldFire(self, ...) end
 		if (State.desyncPass or 0) > 0 then return oldFire(self, ...) end
 		local mine = (check and check()) or false
@@ -10023,6 +10144,7 @@ task.spawn(function()
 	if type(hookfunction) == "function" then
 		local oldFire
 		oldFire = hookfunction(ServerRemote.FireServer, function(self, ...)
+			LPH_ATTRIBUTES(VM(NONE))
 			return interceptFire(self, oldFire, ...)
 		end)
 		if Config.BlockKick then
@@ -10471,7 +10593,7 @@ Viz.refreshEnemies = function(nowc)
 		if hrp then list[#list + 1] = { model = ch, hrp = hrp, hum = ch:FindFirstChildOfClass("Humanoid") } end
 	end
 end
-Viz.byDist = function(a, b) return a.d2 < b.d2 end
+Viz.byDist = function(a, b) LPH_ATTRIBUTES(VM(NONE)) return a.d2 < b.d2 end
 Viz.tail = {}
 Viz.pubModel, Viz.pubHrp = nil, nil
 Viz.put = function(model, hrp, hot, mp, r2, camPos, camLook)
