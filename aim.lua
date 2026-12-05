@@ -1085,13 +1085,166 @@ local function factory(core, opts)
     return api
 end
 
+-- Gun Mods: client-side firearm tweaks (recoil, spread, sway, fire rate, ADS speed, fire mode).
+-- Percent settings are the share of the original value that is kept: 0 = removed, 100 = vanilla.
+local gun = (function()
+    local SEMI, FULL, BURST = 1, 2, 3
+
+    local function defaults()
+        return {
+            Recoil = { On = false, Vertical = 0, Horizontal = 0 },
+            Spread = { On = false, Amount = 0 },
+            Sway = { On = false, Amount = 0 },
+            RapidFire = { On = false, Rate = 2 },
+            QuickAds = { On = false, Speed = 3 },
+            FullAuto = { On = false },
+        }
+    end
+
+    local function new(core, opts)
+        opts = opts or {}
+        local cfg = defaults()
+        for group, fields in opts.Config or {} do
+            for key, value in fields do cfg[group][key] = value end
+        end
+
+        local runtime = opts.Runtime or {}
+        local Vector2 = runtime.Vector2 or Vector2
+        local identity = (runtime.CFrame or CFrame).identity
+        local RunService = runtime.RunService or game:GetService("RunService")
+        local scope = core:NewScope("gun")
+        local recoiler = core.Modules:Need("Recoiler")
+        local firearm = core.Modules:Need("FirearmInventory")
+        local replicator = core.Modules:Need("FirearmInventoryReplicator")
+        local viewmodels = core.Modules:Need("ViewmodelService")
+
+        -- Recoil: every shot pushes the viewmodel/camera spring once; the push is scaled per axis
+        local impulse
+        impulse = scope:Patch(recoiler, "Impulse", function(self, drag, kick, push)
+            if not cfg.Recoil.On then return impulse(self, drag, kick, push) end
+            local vertical, horizontal = cfg.Recoil.Vertical / 100, cfg.Recoil.Horizontal / 100
+            return impulse(self, drag, kick * vertical, Vector2.new(push.X * horizontal, push.Y * vertical))
+        end)
+
+        -- Spread: the game reads caliber.Spread for every pellet inside Discharge. The weapon's caliber table is shared
+        -- config, so a scaling view is swapped in for the duration of the call instead of editing it.
+        local views = setmetatable({}, { __mode = "k" })
+        local function spreadView(caliber)
+            local view = views[caliber]
+            if not view then
+                view = setmetatable({}, { __index = function(_, key)
+                    if key == "Spread" then return caliber.Spread * cfg.Spread.Amount / 100 end
+                    return caliber[key]
+                end })
+                views[caliber] = view
+            end
+            return view
+        end
+        local discharge
+        discharge = scope:Patch(firearm, "Discharge", function(self, ...)
+            if not cfg.Spread.On then return discharge(self, ...) end
+            local caliber = self._caliber
+            self._caliber = spreadView(caliber)
+            local result = discharge(self, ...)
+            self._caliber = caliber
+            return result
+        end)
+
+        -- Fire rate: the trigger handler reads Tune.RPM once when the trigger is pulled and then runs the whole
+        -- burst or hold inside that call, so a firearm view with a scaled RPM is installed for the length of the call.
+        local rateViews, isRateView = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
+        local function rateView(base)
+            local view = rateViews[base]
+            if not view then
+                local tune = base.Tune
+                local scaledTune = setmetatable({}, { __index = function(_, key)
+                    if key == "RPM" then return tune.RPM * cfg.RapidFire.Rate end
+                    return tune[key]
+                end })
+                view = setmetatable({}, { __index = function(_, key)
+                    if key == "Tune" then return scaledTune end
+                    return base[key]
+                end })
+                rateViews[base] = view
+                isRateView[view] = true
+            end
+            return view
+        end
+        local trigger
+        trigger = scope:Patch(firearm, "_discharge", function(self, pulled)
+            local base = self._firearm
+            if not (cfg.RapidFire.On and pulled) or isRateView[base] then return trigger(self, pulled) end
+            self._firearm = rateView(base)
+            local result = trigger(self, pulled)
+            self._firearm = base
+            return result
+        end)
+
+        -- Fire mode: semi and burst weapons behave as full auto (bolt actions keep their cycle)
+        local firemode
+        firemode = scope:Patch(firearm, "_getFiremode", function(self)
+            local mode = firemode(self)
+            if cfg.FullAuto.On and (mode == SEMI or mode == BURST) and not self._firearm.Tune.Bolt_Action_Pause then return FULL end
+            return mode
+        end)
+
+        -- ADS speed: both numbers the game derives from the sight and weapon weight are scaled
+        local adsSpeed
+        adsSpeed = scope:Patch(replicator, "getADSSpeed", function(sight, tune)
+            local rate, factor = adsSpeed(sight, tune)
+            if not cfg.QuickAds.On then return rate, factor end
+            return rate * cfg.QuickAds.Speed, factor * cfg.QuickAds.Speed
+        end)
+
+        -- Sway: the viewmodel lags behind the camera through _swaySpring. Its output rotation is the only thing the
+        -- viewmodel reads from it, so a stand-in that blends that rotation with identity keeps the game code untouched.
+        local original = setmetatable({}, { __mode = "k" })
+        local function swayStandIn(spring)
+            return setmetatable({}, {
+                __index = function(_, key)
+                    if key ~= "Position" then return spring[key] end
+                    local position = spring.Position
+                    return { ToCFrame = function() return identity:Lerp(position:ToCFrame(), cfg.Sway.Amount / 100) end }
+                end,
+                __newindex = function(_, key, value) spring[key] = value end,
+            })
+        end
+        local function syncSway()
+            local viewmodel = viewmodels.Viewmodel
+            if not viewmodel then return end
+            local spring = original[viewmodel]
+            if cfg.Sway.On and not spring then
+                original[viewmodel] = viewmodel._swaySpring
+                viewmodel._swaySpring = swayStandIn(viewmodel._swaySpring)
+            elseif not cfg.Sway.On and spring then
+                viewmodel._swaySpring = spring
+                original[viewmodel] = nil
+            end
+        end
+        scope:Connect(RunService.RenderStepped, syncSway)
+        scope:Defer(function()
+            for viewmodel, spring in original do viewmodel._swaySpring = spring end
+        end)
+
+        local api = {}
+        function api:Config() return cfg end
+        function api:Stop() scope:Destroy() end
+        return api
+    end
+
+    return { Defaults = defaults, new = new }
+end)()
+
 -- ── Syllinse loader integration (start / buildUI) ─────────────────────────────────────────────────────
 -- Shared state comes from library.lua (module #1) as getgenv().__nxLoader.
-local M = { Defaults = defaults }
+local M = { Defaults = defaults, Gun = gun }
 
 function M.start()
     local nx = getgenv().__nxLoader
-    nx.whenReady(function() nx.aim = factory(nx.core, { Config = nx.seeds.aim }) end)
+    nx.whenReady(function()
+        nx.aim = factory(nx.core, { Config = nx.seeds.aim })
+        nx.gun = gun.new(nx.core, { Config = nx.seeds.gun })
+    end)
 end
 
 -- enum looks go through Look(); everything else is a live config leaf
@@ -1149,6 +1302,32 @@ function M.buildUI(ctx)
             decode = function(value) return value == "ALWAYS" and "Always" or "Peek Only" end,
         })
         H.slider(s, "Opacity", "MuzzleAlpha", 0, 1, 2)
+
+        local G = nx.ui(ctx, "gun", function() return nx.gun:Config() end)
+
+        s = G.card("GunMods", "Accuracy")
+        G.head(s, "No Recoil", true)
+        G.main(s, "Recoil.On")
+        G.slider(s, "Vertical Recoil", "Recoil.Vertical", 0, 100, 0, "Share of the original recoil that is kept.", "%")
+        G.slider(s, "Horizontal Recoil", "Recoil.Horizontal", 0, 100, 0, nil, "%")
+        G.head(s, "No Spread")
+        G.main(s, "Spread.On")
+        G.slider(s, "Spread", "Spread.Amount", 0, 100, 0, nil, "%")
+        G.head(s, "No Sway")
+        G.main(s, "Sway.On")
+        G.slider(s, "Sway", "Sway.Amount", 0, 100, 0, "How much the weapon lags behind your aim.", "%")
+
+        s = G.card("GunMods", "Handling")
+        G.head(s, "Rapid Fire", true)
+        G.main(s, "RapidFire.On")
+        G.slider(s, "Fire Rate", "RapidFire.Rate", 1, 6, 1, "Multiplies the weapon RPM. Server acceptance is unproven.", "x")
+        G.head(s, "Fast ADS")
+        G.main(s, "QuickAds.On")
+        G.slider(s, "ADS Speed", "QuickAds.Speed", 1, 10, 1, nil, "x")
+        G.head(s, "Full Auto")
+        G.toggle(s, "Enabled", "FullAuto.On", "Semi and burst weapons fire automatically. Server acceptance is unproven.")
+        G.key(s, "FullAuto.On")
+        G.finish()
 
         -- built last so the cards sit below ESP and chams in Visuals; both work with Silent Aim off
         nx.late[#nx.late + 1] = function()

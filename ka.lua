@@ -328,7 +328,7 @@ local function killAuraDefaults()
         Enabled = true,
         Mode = "ASSIST",
         ForceSprint = true,
-        MeleeMods = true,
+        MeleeMods = false,
         SwingSpeed = 1,
         HitMode = "DIRECT",
         PredictSeconds = 0.1,
@@ -413,9 +413,9 @@ local function killAura(core, opts)
 
     local function syncMods(handler)
         for holder, state in mods do
-            if holder ~= handler or not cfg.Enabled or not cfg.MeleeMods then restoreMods(holder, state) end
+            if holder ~= handler or not cfg.MeleeMods then restoreMods(holder, state) end
         end
-        if not handler or not cfg.Enabled or not cfg.MeleeMods then return end
+        if not handler or not cfg.MeleeMods then return end
         local state = mods[handler]
         if not state then
             state = { base = {}, written = {} }
@@ -442,7 +442,7 @@ local function killAura(core, opts)
 
     local function effectiveReach(handler)
         local state = mods[handler]
-        return (state and state.base._distance or handler._distance) + cfg.Tolerance
+        return (state and state.base._distance or handler._distance) + (cfg.MeleeMods and cfg.Tolerance or 0)
     end
 
     local function sample()
@@ -837,8 +837,9 @@ function M.buildUI(ctx)
             H.slider(s, "Display Range Bonus", "FocusExtra", 0, 10, 1, "Shows targets slightly beyond reach.", " st")
         end)
 
-        s = H.card("KillAura", "Melee Mods", "Applies while Kill Aura is enabled.")
-        H.toggle(s, "Enabled", "MeleeMods")
+        -- Melee Mods live in the Gun Mods tab; library.lua builds late cards after every module's own cards
+        s = H.card("GunMods", "Melee Mods")
+        H.main(s, "MeleeMods")
         H.slider(s, "Swing Speed", "SwingSpeed", 0.5, 5, 2, nil, "x")
         H.slider(s, "Extra Reach", "Tolerance", 0, 15, 1, "Added to the weapon reach.", " st")
         H.finish()

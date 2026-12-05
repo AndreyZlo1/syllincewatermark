@@ -11,32 +11,50 @@ local REF_TAN = math.tan(math.rad(35))
 
 local floor, clamp, sqrt = math.floor, math.clamp, math.sqrt
 
+-- Every target class has its own switches and colors. Box is "Corners", "Full" or "Off".
 local DEFAULT_CONFIG = {
     Enabled = true,
-    Players = { On = true, Dist = 2000 },
-    Bots = { On = true, Dist = 1200 },
-    Zombies = { On = true, Dist = 500, Max = 40 },
+    Players = {
+        On = true, Dist = 2000, Box = "Corners", Name = true, Distance = true, Health = true,
+        Weapons = true, Ammo = true, Gear = false, States = true,
+        Visible = Color3.fromRGB(70, 255, 110), Hidden = Color3.fromRGB(255, 64, 64),
+    },
+    Bots = {
+        On = true, Dist = 1200, Box = "Corners", Name = true, Distance = true, Health = true,
+        Weapons = true, Ammo = true, Gear = false, States = true,
+        Visible = Color3.fromRGB(70, 255, 110), Hidden = Color3.fromRGB(255, 64, 64),
+    },
+    Zombies = {
+        On = true, Dist = 500, Max = 40, Box = "Corners", Name = true, Distance = true, Health = true,
+        Weapons = false, Ammo = false, Gear = false, States = true,
+        Visible = Color3.fromRGB(70, 255, 110), Hidden = Color3.fromRGB(255, 64, 64),
+    },
     ShowAllies = false,
     Captives = true,
-    Plate = true, Health = true, Weapons = true, Gear = false, States = true, Ammo = true,
+    BoxThickness = 2,
+    BoxOutline = true,
+    BoxFill = false,
+    BoxFillAlpha = 0.12,
+    CornerSize = 0.3,
     Skeleton = { On = true, Player = true, Npc = false, Zombie = false, MinPx = 10 },
     VisCheck = true,
     DebugSelf = false,
     Arrows = true,
+    ArrowFor = { Player = true, Npc = true, Zombie = true },
     ArrowVisibleOnly = true,
     ArrowRange = { Player = 2000, Npc = 1500, Zombie = 200 },
-    MaxArrows = math.huge,
+    MaxArrows = 12,
     ArrowRadius = 0.62,
     ArrowSize = 13,
+    ArrowGlow = true,
     ArrowGlowPx = 54,
+    ArrowOutline = true,
     ArrowDistance = false,
     OutlineMix = 0.75,
     Animate = true,
+    ReloadTimer = true,
     Font = 2, TextSize = 13,
     Colors = {
-        Visible = Color3.fromRGB(70, 255, 110),
-        Hidden = Color3.fromRGB(255, 64, 64),
-        Ally = Color3.fromRGB(88, 214, 255),
         Neutral = Color3.fromRGB(255, 214, 90),
         Ink = Color3.fromRGB(8, 8, 12),
         TextOutline = Color3.fromRGB(52, 58, 68),
@@ -55,11 +73,14 @@ local POSE = {
 }
 local HORIZONTAL = { [2] = { 0.55, 1.70 }, [4] = { 0.70, 1.20 }, [8] = { 0.70, 1.40 } }
 local STATE_ROWS = 10
+local RL_SEGMENTS, RL_GRACE, RL_BURST, RL_NO_TRACK = 14, 2.5, 0.45, 12
 local ARROW_COLORS = {
     Player = { Color3.fromRGB(255, 84, 84), Color3.fromRGB(255, 160, 150), Color3.fromRGB(255, 50, 60), Color3.fromRGB(255, 228, 222) },
     Npc = { Color3.fromRGB(255, 200, 40), Color3.fromRGB(255, 232, 130), Color3.fromRGB(255, 184, 20), Color3.fromRGB(255, 246, 205) },
     Zombie = { Color3.fromRGB(60, 235, 100), Color3.fromRGB(150, 255, 180), Color3.fromRGB(20, 220, 70), Color3.fromRGB(222, 255, 232) },
 }
+local ARROW_CLASSES = { "Player", "Npc", "Zombie" }
+local ARROW_CLASS_INDEX = { Player = 1, Npc = 2, Zombie = 3 }
 local KIND_CLASS = { player = "Player", npc = "Npc", zombie = "Zombie" }
 local ZOMBIE_LABEL = { "Zombie Crippled", "Zombie Slow", "Zombie Normal", "Zombie Sprinter" }
 local KIT_LABEL = { LongGun = "Rifle", Pistol = "Pistol", Unequipped = "Unarmed" }
@@ -131,6 +152,7 @@ end
 local function factory(core, opts)
     opts = opts or {}
     local icons, glowImages = opts.Icons, opts.Glow
+    local clock = opts.Clock or os.clock
     assert(type(icons) == "table", "[esp] opts.Icons is required (nextgen/esp/icons.lua)")
     assert(type(glowImages) == "table" and glowImages.Player and glowImages.Npc and glowImages.Zombie, "[esp] opts.Glow needs Player/Npc/Zombie (nextgen/esp/glow.lua)")
     assert(crypt and crypt.base64decode, "[esp] crypt.base64decode is required")
@@ -147,8 +169,8 @@ local function factory(core, opts)
 
     local D = core.Draw.new({ Font = font, TextSize = TS, OutlineColor = C.TextOutline })
     local wrap, show, hide, setColor = D.wrap, D.show, D.hide, D.setColor
-    local line, rect, text, tri = D.line, D.rect, D.text, D.tri
-    local newLine, newRect, newText, newTri = D.newLine, D.newRect, D.newText, D.newTri
+    local line, rect, text, tri, circle = D.line, D.rect, D.text, D.tri, D.circle
+    local newLine, newRect, newText, newTri, newCircle = D.newLine, D.newRect, D.newText, D.newTri, D.newCircle
     local outlineOf = {}
     local function outlineFor(col)
         local o = outlineOf[col]
@@ -203,7 +225,7 @@ local function factory(core, opts)
     local function newSlot()
         slotCount += 1
         local zb = slotCount * Z_STRIDE
-        local s = { bed = {}, core = {}, hpSeg = {}, wt = {}, gt = {}, used = false, zb = zb }
+        local s = { bed = {}, core = {}, hpSeg = {}, wt = {}, gt = {}, used = false, zb = zb, fill = newRect(zb) }
         for i = 1, 12 do s.bed[i] = newLine(zb + i) end
         for i = 1, 12 do s.core[i] = newLine(zb + 12 + i) end
         s.hpOutline, s.hpTrail = newRect(zb + 30), newRect(zb + 31)
@@ -217,8 +239,20 @@ local function factory(core, opts)
         if s.skel then for i = 1, #s.skel do hide(s.skel[i]) end end
         if s.head then for i = 1, #s.head do hide(s.head[i]) end end
     end
-    local function hideSlot(s)
+    local function hideBox(s)
         for i = 1, 12 do hide(s.bed[i]) hide(s.core[i]) end
+        hide(s.fill)
+    end
+    local function hideReload(s)
+        local rl = s.rl
+        if not rl or not s.rlOn then return end
+        s.rlOn = false
+        hide(rl.base) hide(rl.burst) hide(rl.txt)
+        for i = 1, RL_SEGMENTS do hide(rl.arc[i]) end
+    end
+    local function hideSlot(s)
+        hideBox(s)
+        hideReload(s)
         hide(s.name) hide(s.dist) hide(s.hpNum) hide(s.hpOutline) hide(s.hpTrail)
         for i = 1, SEGMENTS do hide(s.hpSeg[i]) end
         for i = 1, WLINES do hide(s.wt[i]) end
@@ -280,32 +314,39 @@ local function factory(core, opts)
         r.icon, r.txt = ic, p
     end
 
-    local function refreshInfo(actor, st, now)
+    -- only the data the class actually displays is gathered
+    local function refreshInfo(actor, st, grp, now)
         st.infoAt = now
         st.nw = 0
         if st.isPlayer then
-            local list = core.Actors:Loadout(actor, st.loadout)
-            for i = 1, #list do
-                local e = list[i]
-                if e.equipped then pushWeapon(st, bracketed(gunName(e.name)), C.Equipped, true) end
+            if grp.Weapons then
+                local list = core.Actors:Loadout(actor, st.loadout)
+                for i = 1, #list do
+                    local e = list[i]
+                    if e.equipped then pushWeapon(st, bracketed(gunName(e.name)), C.Equipped, true) end
+                end
+                for i = 1, #list do
+                    local e = list[i]
+                    if not e.equipped then pushWeapon(st, gunName(e.name), C.Carried, false) end
+                end
             end
-            for i = 1, #list do
-                local e = list[i]
-                if not e.equipped then pushWeapon(st, gunName(e.name), C.Carried, false) end
+            if grp.States then
+                local client = core.Actors:GetClient(actor.Owner)
+                st.talking = client ~= nil and client.Transmitting == true
             end
-            local client = core.Actors:GetClient(actor.Owner)
-            st.talking = client ~= nil and client.Transmitting == true
         else
-            local kit = kitOf(actor)
-            local group = KIT_GROUP[kit]
-            local label = KIT_LABEL[kit] or kit or "?"
-            pushWeapon(st, group and bracketed(label) or label, group and C.Equipped or C.Carried, group ~= nil)
+            if grp.Weapons then
+                local kit = kitOf(actor)
+                local group = KIT_GROUP[kit]
+                local label = KIT_LABEL[kit] or kit or "?"
+                pushWeapon(st, group and bracketed(label) or label, group and C.Equipped or C.Carried, group ~= nil)
+            end
             st.talking = false
         end
         for i = st.nw + 1, st.nWeapons do st.weapons[i].txt = false end
         st.nWeapons = st.nw
         st.nGear = 0
-        if cfg.Gear then
+        if grp.Gear then
             local g = core.Actors:Gear(actor, st.gearOut)
             pushGear(st, "Armor", g.Vest) pushGear(st, "Helmet", g.Helmet) pushGear(st, "Pack", g.Backpack)
             st.nvg = g.NVG
@@ -369,7 +410,8 @@ local function factory(core, opts)
     local vis = { n = 0, a = {}, d = {}, box = {} }
     local arrows = { n = 0, a = {}, d = {} }
     local zlist = { n = 0, a = {}, d = {} }
-    local arrowPool, arrowShown = {}, 0
+    local arrowPool, arrowShown, arrowUsed = {}, {}, {}
+    for _, cls in ARROW_CLASSES do arrowPool[cls], arrowShown[cls], arrowUsed[cls] = {}, 0, 0 end
 
     local function insertSorted(list, cap, actor, dist)
         local n = list.n
@@ -385,7 +427,7 @@ local function factory(core, opts)
     end
     local function colorFor(rel, st)
         if rel == "neutral" then return C.Neutral end
-        return st.visible and C.Visible or C.Hidden
+        return st.visible and st.grp.Visible or st.grp.Hidden
     end
     local HP_STEPS = 32
     local hpLut = {}
@@ -400,9 +442,16 @@ local function factory(core, opts)
         line(s.core[i], x1, y1, x2, y2, color, thick, alpha)
         return i + 1
     end
-    local function drawBrackets(s, minX, minY, maxX, maxY, color, thick, alpha, long, chamfer, bed)
+    local function drawFull(s, minX, minY, maxX, maxY, color, thick, alpha, bed)
+        local i = seg(s, 1, minX, minY, maxX, minY, color, thick, alpha, bed)
+        i = seg(s, i, maxX, minY, maxX, maxY, color, thick, alpha, bed)
+        i = seg(s, i, maxX, maxY, minX, maxY, color, thick, alpha, bed)
+        i = seg(s, i, minX, maxY, minX, minY, color, thick, alpha, bed)
+        for k = i, 12 do hide(s.bed[k]) hide(s.core[k]) end
+    end
+    local function drawBrackets(s, minX, minY, maxX, maxY, color, thick, alpha, size, chamfer, bed)
         local w, h = maxX - minX, maxY - minY
-        local arm = math.min(clamp(math.min(w, h) * (long and 0.46 or 0.30), 3, 34), w * 0.5, h * 0.5)
+        local arm = math.min(clamp(math.min(w, h) * size, 3, 34), w * 0.5, h * 0.5)
         local ch = chamfer and clamp(math.min(w, h) * 0.12, 2, 7) or 0
         local i = 1
         for c = 1, 4 do
@@ -506,10 +555,89 @@ local function factory(core, opts)
     local stN, stX, stY, stIsz, stA = 0, 0, 0, 12, 1
     local function put(name)
         if stN < STATE_ROWS then
+            local y = stY
             stN += 1
-            icon(name, stIsz, stX, stY, stA)
+            icon(name, stIsz, stX, y, stA)
             stY += stIsz + 3
+            return y
         end
+    end
+
+    -- Reload progress comes from the length of the reload animation. `_reloading` can stay set long after the
+    -- animation ended (bots, actors that stopped replicating), so a reload that outlives it by RL_GRACE is stale.
+    local function reloadOf(st, flags, now)
+        if not flags.reloading then
+            if st.rlAt and st.rlFresh and st.rlP >= 0.6 then st.rlDone = now end
+            st.rlAt, st.rlFresh = nil, false
+            return false
+        end
+        if not st.rlAt then st.rlAt, st.rlLen = now - flags.reloadPos, flags.reloadLen end
+        local len = st.rlLen
+        local elapsed = now - st.rlAt
+        if not len then return elapsed <= RL_NO_TRACK end
+        if elapsed > len + RL_GRACE then
+            st.rlFresh = false
+            return false
+        end
+        st.rlFresh, st.rlP = true, elapsed / len
+        return true, st.rlP, len - elapsed
+    end
+
+    local TAU = math.pi * 2
+    local function reloadWidgets(s)
+        local rl = s.rl
+        if not rl then
+            local z = s.zb + 150
+            rl = { base = newCircle(z, false, 24), burst = newCircle(z + 1, false, 24), arc = {}, txt = newText(z + 20) }
+            rl.base.raw.Thickness = 1.5
+            for i = 1, RL_SEGMENTS do rl.arc[i] = newLine(z + 2 + i) end
+            s.rl = rl
+        end
+        return rl
+    end
+    -- Ring around the reload icon: a dim track, an arc that fills with the progress (red to green), the seconds
+    -- left beside it, and a short expanding ring when the reload finishes.
+    local function drawReload(s, st, iconY, p, left, a, now)
+        local burst = st.rlDone and now - st.rlDone < RL_BURST
+        if not (iconY and p and cfg.ReloadTimer) then p = nil end
+        if not p and not burst then
+            hideReload(s)
+            return
+        end
+        local rl = reloadWidgets(s)
+        s.rlOn = true
+        if p then
+            local x, y, isz = stX + stIsz * 0.5, iconY + stIsz * 0.5, stIsz
+            local r = isz * 0.5 + 3
+            st.rlX, st.rlY, st.rlR = x, y, r
+            circle(rl.base, x, y, r, C.Dim, a * 0.35)
+            local full = p >= 1
+            local col = hpColor(p)
+            local alpha = full and a * (0.6 + 0.4 * math.sin(now * 12)) or a
+            local whole = full and RL_SEGMENTS or floor(p * RL_SEGMENTS)
+            for i = 1, RL_SEGMENTS do
+                local seg = rl.arc[i]
+                if i <= whole or (i == whole + 1 and not full) then
+                    local a0 = (i - 1) / RL_SEGMENTS * TAU - 1.5707963
+                    local a1 = (i <= whole and i / RL_SEGMENTS or p) * TAU - 1.5707963
+                    line(seg, x + math.cos(a0) * r, y + math.sin(a0) * r, x + math.cos(a1) * r, y + math.sin(a1) * r, col, 2, alpha)
+                else hide(seg) end
+            end
+            if full then
+                hide(rl.txt)
+            else
+                local tenths = floor(left * 10 + 0.5)
+                if st.rlT ~= tenths then st.rlT, st.rlS = tenths, string.format("%.1f", tenths / 10) end
+                textO(rl.txt, st.rlS, x + r + 3, y - (TS - 2) * 0.5 - 1, C.TextDim, a, TS - 2, outlineFor(C.TextDim))
+            end
+        else
+            hide(rl.base) hide(rl.txt)
+            for i = 1, RL_SEGMENTS do hide(rl.arc[i]) end
+        end
+        if burst then
+            local t = (now - st.rlDone) / RL_BURST
+            circle(rl.burst, st.rlX, st.rlY, st.rlR + 3 + 14 * t, C.HpHigh, a * (1 - t), 2 - t)
+        else hide(rl.burst) end
     end
 
     local function drawActor(s, actor, st, rel, color, now, minX, minY, maxX, maxY, dist, fovScale, rigOk)
@@ -525,12 +653,25 @@ local function factory(core, opts)
         local a = cfg.Animate and clamp((now - st.born) / 0.15, 0, 1) or 1
         local flash = cfg.Animate and clamp(1 - (now - st.hitAt) / 0.16, 0, 1) or 0
         local shown = flash > 0 and color:Lerp(C.Paper, flash * 0.85) or color
+        local grp = st.grp
         local _, aiming = kitOf(actor)
-        if now - st.infoAt >= INFO_RATE then refreshInfo(actor, st, now) end
-        if now - st.flagAt >= FLAG_RATE then st.flagAt = now core.Actors:Flags(actor, st.flags) end
+        if now - st.infoAt >= INFO_RATE then refreshInfo(actor, st, grp, now) end
+        if (grp.Ammo or grp.States) and now - st.flagAt >= FLAG_RATE then st.flagAt = now core.Actors:Flags(actor, st.flags) end
         local flags = st.flags
 
-        drawBrackets(s, minX, minY, maxX, maxY, shown, compact and 1.3 or 2, a, aiming, h >= 40, not compact)
+        local boxStyle = grp.Box
+        if boxStyle == "Off" then
+            hideBox(s)
+        else
+            local thick = compact and math.max(cfg.BoxThickness - 0.7, 1) or cfg.BoxThickness
+            local bed = cfg.BoxOutline and not compact
+            if boxStyle == "Full" then
+                drawFull(s, minX, minY, maxX, maxY, shown, thick, a, bed)
+            else
+                drawBrackets(s, minX, minY, maxX, maxY, shown, thick, a, cfg.CornerSize * (aiming and 1.5 or 1), h >= 40, bed)
+            end
+            if cfg.BoxFill then rect(s.fill, minX, minY, maxX - minX, h, shown, a * cfg.BoxFillAlpha) else hide(s.fill) end
+        end
 
         if cfg.Skeleton.On and rigOk then
             drawSkeleton(s, shown, a)
@@ -541,7 +682,7 @@ local function factory(core, opts)
         local frac = hpv and clamp(hpv / 100, 0, 1) or 1
         local sz = compact and TS - 2 or TS
         local charW = sz * 0.56
-        if cfg.Health and hpv then
+        if grp.Health and hpv then
             local bw = compact and 3 or 4
             local bx = minX - bw - 4
             rect(s.hpOutline, bx - 1, minY - 1, bw + 2, h + 2, C.Ink, a * 0.8)
@@ -564,29 +705,36 @@ local function factory(core, opts)
             for i = 1, SEGMENTS do hide(s.hpSeg[i]) end
         end
 
-        if cfg.Plate then
-            local label
-            if st.isPlayer then label = actor.OwnerName or "Player"
-            elseif rel == "neutral" then label = "Captive"
-            elseif st.cls == "Zombie" then
-                local limbs = actor.Health
-                label = ZOMBIE_LABEL[type(limbs) == "table" and limbs.Ability or 0] or "Zombie"
-            else label = "Hostile" end
-            local dn = floor(dist + 0.5)
-            if st.dn ~= dn then st.dn = dn st.ds = dn .. " st" end
-            local nameW, distW = #label * charW, #st.ds * (charW - 1)
-            local px = floor(cx - (nameW + 6 + distW) * 0.5 + 0.5)
+        local showName, showDist = grp.Name, grp.Distance
+        if showName or showDist then
+            local label, nameW, distW = nil, 0, 0
+            if showName then
+                if st.isPlayer then label = actor.OwnerName or "Player"
+                elseif rel == "neutral" then label = "Captive"
+                elseif st.cls == "Zombie" then
+                    local limbs = actor.Health
+                    label = ZOMBIE_LABEL[type(limbs) == "table" and limbs.Ability or 0] or "Zombie"
+                else label = "Hostile" end
+                nameW = #label * charW
+            end
+            if showDist then
+                local dn = floor(dist + 0.5)
+                if st.dn ~= dn then st.dn = dn st.ds = dn .. " st" end
+                distW = #st.ds * (charW - 1)
+            end
+            local gap = (showName and showDist) and 6 or 0
+            local px = floor(cx - (nameW + gap + distW) * 0.5 + 0.5)
             local ty = minY - sz - 5
             local oc = outlineFor(color)
-            textO(s.name, label, px, ty, shown, a, sz, oc)
-            textO(s.dist, st.ds, px + nameW + 6, ty + 1, shown, a * 0.85, sz - 1, oc)
+            if showName then textO(s.name, label, px, ty, shown, a, sz, oc) else hide(s.name) end
+            if showDist then textO(s.dist, st.ds, px + nameW + gap, ty + 1, shown, a * 0.85, sz - 1, oc) else hide(s.dist) end
         else
             hide(s.name) hide(s.dist)
         end
 
         local y = maxY + 3
-        local nW = cfg.Weapons and st.nWeapons or 0
-        local ammo = (cfg.Ammo and flags.ammo) or nil
+        local nW = grp.Weapons and st.nWeapons or 0
+        local ammo = (grp.Ammo and flags.ammo) or nil
         for i = 1, WLINES do
             local r = i <= nW and st.weapons[i] or nil
             if r and r.txt then
@@ -599,7 +747,7 @@ local function factory(core, opts)
                 y += sz + 1
             else hide(s.wt[i]) end
         end
-        if cfg.Gear and st.nGear > 0 then
+        if grp.Gear and st.nGear > 0 then
             local isz = 12
             y += 2
             for i = 1, GLINES do
@@ -616,13 +764,15 @@ local function factory(core, opts)
             for i = 1, GLINES do hide(s.gt[i]) end
         end
 
-        if cfg.States then
+        if grp.States then
             stN, stX, stY, stA = 0, maxX + 6, minY, a
             stIsz = h < 70 and 12 or (h < 120 and 16 or 20)
             local pose = POSE_ICON[core.Actors:Pose(actor)]
             if pose then put(pose) end
             if flags.downed then put("Downed") end
-            if flags.reloading then put("Reload") end
+            local reloading, progress, left = reloadOf(st, flags, now)
+            local iconY = reloading and put("Reload") or nil
+            drawReload(s, st, iconY, progress, left, a, now)
             if aiming then put("Aim") end
             if actor.Sprinting then put("Run") end
             if flags.medical then put("Heal") end
@@ -634,16 +784,20 @@ local function factory(core, opts)
             if rel == "neutral" then put("Captive") end
             if flags.radio or st.talking then put("Radio") end
             if st.nvg then put("Nvg") end
+        else
+            hideReload(s)
         end
     end
 
     local TIP_Y, WING_Y, WING_X, NOTCH_Y = 1.0, -0.8, 0.78, -0.32
 
-    local glowBytes = {}
-    local function newArrow(i)
-        local z = 9100 + i * 20
+    -- Slots are pooled per class: the glow image of a slot is decoded once and never swapped, so an arrow that
+    -- changes rank (distance order) only moves, instead of reloading its texture.
+    local function newArrow(cls, i)
+        local z = 9100 + ARROW_CLASS_INDEX[cls] * 1000 + i * 20
         local slot = { halo = wrap("Image", z), body = {}, edge = {}, txt = newText(z + 19) }
         slot.halo.raw.Size = Vector2.new(cfg.ArrowGlowPx, cfg.ArrowGlowPx)
+        slot.halo.raw.Data = crypt.base64decode(glowImages[cls])
         for k = 1, 2 do slot.body[k] = newTri(z + k) end
         for k = 1, 4 do slot.edge[k] = newLine(z + 2 + k) slot.edge[k].raw.Thickness = 1.5 end
         return slot
@@ -652,7 +806,8 @@ local function factory(core, opts)
     local function apt(ux, uy)
         return floor(aPx + (aRx * ux + aFx * uy) * aS + 0.5), floor(aPy + (aRy * ux + aFy * uy) * aS + 0.5)
     end
-    local function drawArrow(i, vp, actor, dist, cls)
+    local function drawArrow(vp, actor, dist, st)
+        local cls = st.cls
         local sx, sy, sz = project(actor.Position)
         local cx, cy = vp.X * 0.5, vp.Y * 0.5
         local dx, dy = sx - cx, sy - cy
@@ -662,24 +817,24 @@ local function factory(core, opts)
         dx, dy = dx / m, dy / m
         local k = cy * cfg.ArrowRadius
         local px, py = cx + dx * k, cy + dy * k
-        local slot = arrowPool[i]
-        if not slot then slot = newArrow(i) arrowPool[i] = slot end
+        local pool = arrowPool[cls]
+        local n = arrowUsed[cls] + 1
+        arrowUsed[cls] = n
+        local slot = pool[n]
+        if not slot then slot = newArrow(cls, n) pool[n] = slot end
         local col = ARROW_COLORS[cls]
-        local a = 0.8 + 0.2 * clamp(1 - dist / 1500, 0, 1)
+        -- three opacity steps by distance: a continuous value would rewrite every part of every arrow each frame
+        local a = 0.8 + 0.1 * floor(clamp(1 - dist / 1500, 0, 1) * 2 + 0.5)
 
         local halo, hc = slot.halo, slot.halo.c
-        if hc.cls ~= cls then
-            local bytes = glowBytes[cls]
-            if not bytes then bytes = crypt.base64decode(glowImages[cls]) glowBytes[cls] = bytes end
-            halo.raw.Data = bytes
-            hc.cls = cls
-        end
-        local G = cfg.ArrowGlowPx
-        local gx, gy = floor(px - G * 0.5), floor(py - G * 0.5)
-        if hc.ix ~= gx or hc.iy ~= gy then halo.raw.Position = Vector2.new(gx, gy) hc.ix, hc.iy = gx, gy end
-        local ha = 0.85 * a
-        if hc.ia ~= ha then halo.raw.Transparency = ha hc.ia = ha end
-        show(halo)
+        if cfg.ArrowGlow then
+            local G = cfg.ArrowGlowPx
+            local gx, gy = floor(px - G * 0.5), floor(py - G * 0.5)
+            if hc.ix ~= gx or hc.iy ~= gy then halo.raw.Position = Vector2.new(gx, gy) hc.ix, hc.iy = gx, gy end
+            local ha = 0.85 * a
+            if hc.ia ~= ha then halo.raw.Transparency = ha hc.ia = ha end
+            show(halo)
+        else hide(halo) end
 
         aPx, aPy, aFx, aFy, aRx, aRy, aS = px, py, dx, dy, -dy, dx, cfg.ArrowSize
         local tx, ty = apt(0, TIP_Y)
@@ -688,31 +843,40 @@ local function factory(core, opts)
         local wlx, wly = apt(-WING_X, WING_Y)
         tri(slot.body[1], tx, ty, wrx, wry, nx, ny, col[1], a)
         tri(slot.body[2], tx, ty, nx, ny, wlx, wly, col[2], a)
-        line(slot.edge[1], tx, ty, wrx, wry, col[4], 1.5, a * 0.9)
-        line(slot.edge[2], wrx, wry, nx, ny, col[4], 1.5, a * 0.9)
-        line(slot.edge[3], nx, ny, wlx, wly, col[4], 1.5, a * 0.9)
-        line(slot.edge[4], wlx, wly, tx, ty, col[4], 1.5, a * 0.9)
+        if cfg.ArrowOutline then
+            line(slot.edge[1], tx, ty, wrx, wry, col[4], 1.5, a * 0.9)
+            line(slot.edge[2], wrx, wry, nx, ny, col[4], 1.5, a * 0.9)
+            line(slot.edge[3], nx, ny, wlx, wly, col[4], 1.5, a * 0.9)
+            line(slot.edge[4], wlx, wly, tx, ty, col[4], 1.5, a * 0.9)
+        else
+            for e = 1, 4 do hide(slot.edge[e]) end
+        end
         if cfg.ArrowDistance then
-            local label = tostring(floor(dist + 0.5))
-            local tw = #label * (TS - 1) * 0.56
-            text(slot.txt, label, floor(px - dx * 28 - tw * 0.5), floor(py - dy * 28 - (TS - 1) * 0.5), C.Paper, a, TS - 1)
+            local dn = floor(dist + 0.5)
+            if st.an ~= dn then st.an = dn st.as = tostring(dn) end
+            local tw = #st.as * (TS - 1) * 0.56
+            text(slot.txt, st.as, floor(px - dx * 28 - tw * 0.5), floor(py - dy * 28 - (TS - 1) * 0.5), C.Paper, a, TS - 1)
         else hide(slot.txt) end
     end
 
-    local function hideArrows(from)
-        for i = from, arrowShown do
-            local s = arrowPool[i]
-            if s then
+    -- hides the slots a class drew last frame but not this frame
+    local function hideArrows()
+        for c = 1, #ARROW_CLASSES do
+            local cls = ARROW_CLASSES[c]
+            local pool = arrowPool[cls]
+            for i = arrowUsed[cls] + 1, arrowShown[cls] do
+                local s = pool[i]
                 hide(s.halo)
                 for k = 1, 2 do hide(s.body[k]) end
                 for k = 1, 4 do hide(s.edge[k]) end
                 hide(s.txt)
             end
+            arrowShown[cls] = arrowUsed[cls]
         end
     end
 
     local function frame()
-        local t0 = os.clock()
+        local t0 = clock()
         local k0 = collectgarbage("count")
         local lp = core.Actors:GetLocal()
         local now = t0
@@ -720,8 +884,8 @@ local function factory(core, opts)
         if not (vp and lp and cfg.Enabled) then
             for actor in slots do release(actor) end
             iconFlush()
-            hideArrows(1)
-            arrowShown = 0
+            for _, cls in ARROW_CLASSES do arrowUsed[cls] = 0 end
+            hideArrows()
             return
         end
         if visOn then core.Visibility.Refresh(lp.Character) end
@@ -745,6 +909,7 @@ local function factory(core, opts)
                         if dist <= group.Dist then insertSorted(zlist, group.Max, actor, dist) end
                     elseif dist <= group.Dist then
                         local st = stateOf(actor, now)
+                        st.grp = group
                         local rel = relationOf(actor, st, now)
                         if not (st.team == "ally" and not cfg.ShowAllies) and (rel ~= "neutral" or cfg.Captives) then
                             local n = vis.n + 1
@@ -758,6 +923,7 @@ local function factory(core, opts)
         for i = 1, zlist.n do
             local actor = zlist.a[i]
             local st = stateOf(actor, now)
+            st.grp = zcfg
             local rel = relationOf(actor, st, now)
             if rel ~= "neutral" or cfg.Captives then
                 local n = vis.n + 1
@@ -772,6 +938,7 @@ local function factory(core, opts)
         local rigOff = rigOn * 0.85
         local skelOn, skelCls = cfg.Skeleton.On, cfg.Skeleton
         local arrowVis = cfg.ArrowVisibleOnly and visOn
+        local arrowFor = cfg.ArrowFor
         stats.skeletons = 0
         for i = 1, vis.n do
             local actor, dist = vis.a[i], vis.d[i]
@@ -791,9 +958,9 @@ local function factory(core, opts)
                         st.rig = true
                     end
                     if st.rig then
-                        local r0 = os.clock()
+                        local r0 = clock()
                         rigOk = rigProject(actor, actor.CFrame.Position)
-                        stats.rigMs += (os.clock() - r0) * 1000
+                        stats.rigMs += (clock() - r0) * 1000
                         if rigOk then minX, minY, maxX, maxY = rbMinX, rbMinY, rbMaxX, rbMaxY end
                     end
                 end
@@ -817,10 +984,10 @@ local function factory(core, opts)
                 local s = slots[actor]
                 if not s then s = acquire(actor) st.born = now end
                 s.used = true
-                local d0 = os.clock()
+                local d0 = clock()
                 drawActor(s, actor, st, rel, colorFor(rel, st), now, minX, minY, maxX, maxY, dist, fovScale, rigOk)
-                stats.drawMs += (os.clock() - d0) * 1000
-            elseif cfg.Arrows and rel == "hostile" then
+                stats.drawMs += (clock() - d0) * 1000
+            elseif cfg.Arrows and rel == "hostile" and arrowFor[st.cls] then
                 local range = cfg.ArrowRange[st.cls]
                 if range and dist <= range then
                     local want = true
@@ -846,15 +1013,18 @@ local function factory(core, opts)
             end
         end
 
-        for i = 1, arrows.n do drawArrow(i, vp, arrows.a[i], arrows.d[i], states[arrows.a[i]].cls) end
-        hideArrows(arrows.n + 1)
-        arrowShown = arrows.n
+        for _, cls in ARROW_CLASSES do arrowUsed[cls] = 0 end
+        for i = 1, arrows.n do
+            local actor = arrows.a[i]
+            drawArrow(vp, actor, arrows.d[i], states[actor])
+        end
+        hideArrows()
         stats.arrows = arrows.n
         iconFlush()
 
         local dk = collectgarbage("count") - k0
         if dk > 0 then stats.kb += dk end
-        local ms = (os.clock() - t0) * 1000
+        local ms = (clock() - t0) * 1000
         stats.frames += 1
         stats.ms += ms
         if ms > stats.worstMs then stats.worstMs = ms end
@@ -866,9 +1036,9 @@ local function factory(core, opts)
         scope:Defer(function()
             for actor in slots do release(actor) end
             D.removeAll()
-            table.clear(slots) table.clear(freeSlots) table.clear(arrowPool)
+            table.clear(slots) table.clear(freeSlots)
             table.clear(iconPool)
-            arrowShown = 0
+            for _, cls in ARROW_CLASSES do table.clear(arrowPool[cls]) arrowShown[cls], arrowUsed[cls] = 0, 0 end
         end)
         local failed = false
         scope:Connect(RunService.RenderStepped, function()
@@ -997,13 +1167,29 @@ function M.buildUI(ctx)
             H.slider(s, "Max Zombies", "Zombies.Max", 5, 100, 0, "Only the nearest ones are drawn.")
         end)
 
-        s = H.card("Visuals", "ESP Info")
-        H.toggle(s, "Name", "Plate")
-        H.toggle(s, "Health Bar", "Health")
-        H.toggle(s, "Weapon", "Weapons")
-        H.toggle(s, "Ammo", "Ammo")
-        H.toggle(s, "Equipment", "Gear")
-        H.toggle(s, "State Icons", "States")
+        -- one card per target class: its own box, labels and colors (zombies carry no weapons or gear)
+        local BOX_STYLES = { "Corners", "Full", "Off" }
+        local function classCard(title, key, armed)
+            local c = H.card("Visuals", title)
+            H.head(c, "Box", true)
+            H.choice(c, "Box Style", key .. ".Box", BOX_STYLES)
+            H.head(c, "Labels")
+            H.toggle(c, "Name", key .. ".Name")
+            H.toggle(c, "Distance", key .. ".Distance")
+            H.toggle(c, "Health Bar", key .. ".Health")
+            H.toggle(c, "State Icons", key .. ".States")
+            if armed then
+                H.toggle(c, "Weapon", key .. ".Weapons")
+                H.toggle(c, "Ammo", key .. ".Ammo")
+                H.toggle(c, "Equipment", key .. ".Gear")
+            end
+            H.head(c, "Colors")
+            H.color(c, "Visible Color", key .. ".Visible")
+            H.color(c, "Hidden Color", key .. ".Hidden")
+        end
+        classCard("Player ESP", "Players", true)
+        classCard("NPC ESP", "Bots", true)
+        classCard("Zombie ESP", "Zombies", false)
 
         s = H.card("Visuals", "Skeleton ESP")
         H.toggle(s, "Enabled", "Skeleton.On")
@@ -1017,26 +1203,41 @@ function M.buildUI(ctx)
         end)
 
         s = H.card("Visuals", "Offscreen Arrows")
-        H.toggle(s, "Enabled", "Arrows")
-        H.toggle(s, "Visible Only", "ArrowVisibleOnly", "Needs Visibility Check.")
+        H.main(s, "Arrows")
+
+        H.head(s, "Show For")
+        H.toggle(s, "Players", "ArrowFor.Player")
+        H.toggle(s, "NPCs", "ArrowFor.Npc")
+        H.toggle(s, "Zombies", "ArrowFor.Zombie")
+        H.toggle(s, "Visible Only", "ArrowVisibleOnly", "Only enemies with a clear line of sight. Needs Visibility Check.")
 
         H.head(s, "Appearance")
-        H.toggle(s, "Distance Labels", "ArrowDistance")
-        H.override(s, "Max Arrows", "MaxArrows", 12, { switch = "Limit Arrows", off = math.huge, lo = 1, hi = 40 })
         H.slider(s, "Arrow Size", "ArrowSize", 6, 30, 0, nil, " px")
+        H.toggle(s, "Glow", "ArrowGlow", "Soft halo behind the arrow. Turn it off to save FPS with many arrows.")
+        H.toggle(s, "Outline", "ArrowOutline")
+        H.toggle(s, "Distance Labels", "ArrowDistance")
+        H.override(s, "Max Arrows", "MaxArrows", 12, { switch = "Limit Arrows", off = math.huge, lo = 1, hi = 40 }, "Fewer arrows draw faster.")
         H.advanced(s, "arrows", function()
             H.slider(s, "Screen Radius", "ArrowRadius", 0.2, 1, 2)
             H.slider(s, "Glow Size", "ArrowGlowPx", 20, 120, 0, nil, " px", rebuild)
-            H.slider(s, "Player Distance", "ArrowRange.Player", 50, 5000, 0, nil, " st")
+            H.slider(s, "Player Distance", "ArrowRange.Player", 50, 5000, 0, "Capped by the target distance above.", " st")
             H.slider(s, "NPC Distance", "ArrowRange.Npc", 50, 5000, 0, nil, " st")
             H.slider(s, "Zombie Distance", "ArrowRange.Zombie", 50, 5000, 0, nil, " st")
         end)
 
         s = H.card("Visuals", "ESP Style")
-        H.head(s, "Colors", true)
-        H.color(s, "Visible Color", "Colors.Visible")
-        H.color(s, "Hidden Color", "Colors.Hidden")
-        H.color(s, "Neutral Color", "Colors.Neutral")
+        H.head(s, "Box", true)
+        H.slider(s, "Thickness", "BoxThickness", 1, 5, 1, nil, " px")
+        H.slider(s, "Corner Length", "CornerSize", 0.15, 0.5, 2, "Corners style only.")
+        H.toggle(s, "Outline", "BoxOutline", "Dark edge around the box lines.")
+        H.toggle(s, "Fill", "BoxFill")
+        H.slider(s, "Fill Opacity", "BoxFillAlpha", 0.02, 0.5, 2)
+
+        H.head(s, "Colors")
+        H.color(s, "Captive Color", "Colors.Neutral")
+
+        H.head(s, "States")
+        H.toggle(s, "Reload Timer", "ReloadTimer", "Ring and countdown around the reload icon of enemies.")
 
         H.head(s, "Text")
         H.slider(s, "Text Size", "TextSize", 8, 24, 0, nil, nil, rebuild)

@@ -363,6 +363,9 @@ function Core.new(runtime)
         local inventory = actor._inventory
         local item = inventory and actor._equipped and inventory[actor._equipped] or nil
         out.reloading = item ~= nil and item._reloading == true
+        local track = out.reloading and item._reload or nil
+        out.reloadLen = track and track.Length > 0 and track.Length or nil
+        out.reloadPos = track and track.TimePosition or 0
         out.ammo = item and type(item._bulletsLoaded) == "number" and item._bulletsLoaded or nil
         out.downed = actor.Downed == true
         out.medical = state.Medical ~= nil and state.Medical ~= false
@@ -1481,10 +1484,158 @@ local function lockpick(core, opts)
     return api
 end
 
+-- Auto Heal: uses medical items from the inventory when health drops. The client only sends the request
+-- ("UseMedical", item); the server owns the item timer, so the module reacts instantly but cannot shorten it.
+local heal = (function()
+    local ITEMS = { "Bandage", "Dressing", "Vitamins" }
+    local GRACE = 0.6
+    local SETTLE = 0.15
+    local CHAIN = 10
+    local RISE_IDLE = 1
+    local SCAN = 0.25
+    local NOTICE = 30
+    local VITAMINS_MISSING = 50
+
+    local function defaults()
+        return {
+            Enabled = false,
+            Threshold = 50,
+            Vitamins = true,
+            HideAnimation = false,
+            Combat = { On = false, Timer = 10, Range = 50 },
+        }
+    end
+
+    -- Dressing first, then the bandage: the bandage heals 25 instead of 10 right after a dressing.
+    local function choose(have, missing, chained, vitamins)
+        if vitamins and have.Vitamins > 0 and missing >= VITAMINS_MISSING then return "Vitamins" end
+        if chained and have.Bandage > 0 then return "Bandage" end
+        if have.Dressing > 0 and have.Bandage > 0 then return "Dressing" end
+        if have.Bandage > 0 then return "Bandage" end
+        if have.Dressing > 0 then return "Dressing" end
+        if vitamins and have.Vitamins > 0 then return "Vitamins" end
+        return nil
+    end
+
+    local function new(core, opts)
+        opts = opts or {}
+        local cfg = defaults()
+        for key, value in opts.Config or {} do
+            if type(value) == "table" then
+                for field, inner in value do cfg[key][field] = inner end
+            else
+                cfg[key] = value
+            end
+        end
+
+        local runtime = opts.Runtime or {}
+        local clock = runtime.Clock or os.clock
+        local RunService = runtime.RunService or game:GetService("RunService")
+        local scope = core:NewScope("heal")
+        local actors = core.Actors
+        local network = core.Net:Get()
+        local inventory = core.Modules:Need("InventoryService")
+        local class = core.Modules:Need("ActorClass")
+
+        local flags = {}
+        local have = { Bandage = 0, Dressing = 0, Vitamins = 0 }
+        local lastHp, lastHit, lastRise = nil, -math.huge, -math.huge
+        local readyAt, lastItem, lastUse = 0, nil, -math.huge
+        local ticking = false
+        local scannedAt, enemyNear = -math.huge, false
+        local noticeAt = -math.huge
+
+        local function count()
+            for _, name in ITEMS do have[name] = 0 end
+            for _, storage in inventory.Inventories[inventory.Primary].Storages do
+                for _, section in storage.Sections do
+                    for _, item in section do
+                        local owned = have[item.Name]
+                        if owned then have[item.Name] = owned + 1 end
+                    end
+                end
+            end
+        end
+
+        local function enemiesNear(me, now)
+            if now - scannedAt < SCAN then return enemyNear end
+            scannedAt, enemyNear = now, false
+            local range = cfg.Combat.Range
+            if range <= 0 then return false end
+            local origin = actors:GetPosition(me)
+            for _, actor in actors:GetAll() do
+                if actors:IsTarget(actor) then
+                    local position = actors:GetPosition(actor)
+                    if position and (position - origin).Magnitude <= range then
+                        enemyNear = true
+                        break
+                    end
+                end
+            end
+            return enemyNear
+        end
+
+        local api = { Notify = function() end }
+
+        local function step()
+            local me = actors:GetLocal()
+            if not actors:IsAlive(me) then
+                lastHp = nil
+                return
+            end
+            local now, hp = clock(), me.Health
+            if lastHp then
+                if hp < lastHp - 0.01 then lastHit = now elseif hp > lastHp + 0.01 then lastRise = now end
+            end
+            lastHp = hp
+            if not cfg.Enabled or hp > cfg.Threshold then return end
+            actors:Flags(me, flags)
+            if flags.medical then
+                readyAt = math.max(readyAt, now + SETTLE)
+                return
+            end
+            if now < readyAt or flags.lockpick or flags.dragging then return end
+            -- vitamins restore health over several seconds: wait until it stops rising, or a hit lands
+            if ticking then
+                if lastHit < lastUse and now - math.max(lastRise, lastUse) <= RISE_IDLE then return end
+                ticking = false
+            end
+            local combat = cfg.Combat
+            if combat.On and now - lastHit > combat.Timer and not enemiesNear(me, now) then return end
+            count()
+            local item = choose(have, 100 - hp, lastItem == "Dressing" and now - lastUse < CHAIN, cfg.Vitamins)
+            if not item then
+                if now - noticeAt >= NOTICE then
+                    noticeAt = now
+                    api.Notify("No medical items left")
+                end
+                return
+            end
+            network:FireServer("UseMedical", item, nil)
+            lastItem, lastUse, ticking = item, now, item == "Vitamins"
+            readyAt = now + GRACE
+        end
+        scope:Connect(RunService.Heartbeat, step)
+
+        -- cosmetic only: the local first-person animation, held model and sound of the medical state are skipped
+        local setMedical
+        setMedical = scope:Patch(class, "_setMedical", function(self, item)
+            if cfg.HideAnimation and self.IsLocalPlayer then return end
+            return setMedical(self, item)
+        end)
+
+        function api:Config() return cfg end
+        function api:Stop() scope:Destroy() end
+        return api
+    end
+
+    return { Defaults = defaults, Choose = choose, new = new }
+end)()
+
 -- ── Syllinse loader integration ──────────────────────────────────────────────────────────────────────
 -- This file is module #1 of the loader: it boots the nextgen core once the match is ready and publishes the
 -- shared runtime state as getgenv().__nxLoader. Feature modules read their objects from it (nx.esp, nx.aim, ...)
--- and build their cards with nx.ui. The Auto Lockpick feature lives here too.
+-- and build their cards with nx.ui. Auto Lockpick and Auto Heal live here too.
 local Entry = {}
 do
     local function copy(t)
@@ -1515,7 +1666,7 @@ do
         if self.destroyed then return end
         self.destroyed, self.stopped = true, true
         local env = getgenv()
-        for _, name in { "lock", "vis", "aim", "esp" } do
+        for _, name in { "lock", "vis", "aim", "esp", "gun", "heal" } do
             if self[name] then self[name]:Stop() end
         end
         if self.movScope then self.movScope:Destroy() end
@@ -1572,17 +1723,20 @@ do
             return s
         end
         -- sub-group inside a card: divider + header (no divider when it opens the card)
+        -- the group name also titles the notifications of the "Enabled" toggles that follow it
         function H.head(s, name, first)
+            titles[s] = name
             if not first then keep(s:Divider()) end
             return keep(s:Header({ Name = name }))
         end
 
         function H.toggle(s, name, path, text, after)
+            local title = titles[s]
             local el = keep(s:Toggle({ Name = name, Default = read(path) == true, Callback = function(v)
                 if muted() or read(path) == v then return end
                 write(path, v)
                 if after then after(v) end
-                if H.ready and name == "Enabled" then ctx.notify(titles[s], v and "Enabled" or "Disabled") end
+                if H.ready and name == "Enabled" then ctx.notify(title, v and "Enabled" or "Disabled") end
             end }, flag(path)))
             toggles[path] = el
             hint(s, text)
@@ -1727,7 +1881,7 @@ do
         local previous = env.__nx
         if previous == nx then previous = nil end
         local seeds = {}
-        for name, global in { esp = "ESP", aim = "AIM", vis = "VIS", lock = "LOCK", ka = "KA", kaVis = "KAVIS", mov = "MOV" } do
+        for name, global in { esp = "ESP", aim = "AIM", vis = "VIS", lock = "LOCK", ka = "KA", kaVis = "KAVIS", mov = "MOV", gun = "GUN", heal = "HEAL" } do
             local old = previous and previous[name]
             local cfg
             if old then cfg = old.Config and old:Config() or old
@@ -1746,7 +1900,10 @@ do
         local env = getgenv()
         if env.__nxLoader then env.__nxLoader:Destroy() end
         env.__nxLoader = nx
-        nx.whenReady(function() nx.lock = lockpick(nx.core, { Config = nx.seeds.lock }) end)
+        nx.whenReady(function()
+            nx.lock = lockpick(nx.core, { Config = nx.seeds.lock })
+            nx.heal = heal.new(nx.core, { Config = nx.seeds.heal })
+        end)
         task.spawn(function()
             local ok, err = xpcall(boot, debug.traceback)
             if not ok then
@@ -1762,7 +1919,19 @@ do
             -- last in BuildOrder: cards that modules queued in nx.late land at the bottom of their tabs
             for _, build in nx.late do build() end
             table.clear(nx.late)
-            local s = H.card("Misc", "Auto Lockpick", "Solves the lockpicking minigame for you.")
+            local HH = nx.ui(ctx, "heal", function() return nx.heal:Config() end)
+            nx.heal.Notify = function(text) ctx.notify("Auto Heal", text) end
+            local s = HH.card("Misc", "Auto Heal", "Uses bandages, dressings and vitamins from your inventory.")
+            HH.main(s, "Enabled")
+            HH.slider(s, "Heal Below", "Threshold", 10, 95, 0, nil, " hp")
+            HH.toggle(s, "Use Vitamins", "Vitamins", "Vitamins heal over time and are used for big wounds.")
+            HH.toggle(s, "Hide Animation", "HideAnimation", "Hides your own healing animation. The server timer is unchanged.")
+            HH.head(s, "Combat")
+            HH.toggle(s, "Only In Combat", "Combat.On", "Heals only after a hit or with an enemy nearby.")
+            HH.slider(s, "Combat Timer", "Combat.Timer", 3, 30, 0, "How long after the last hit you count as in combat.", " s")
+            HH.slider(s, "Enemy Range", "Combat.Range", 0, 150, 0, "Enemies this close also count as combat. 0 = hits only.", " st")
+            HH.finish()
+            s = H.card("Misc", "Auto Lockpick", "Solves the lockpicking minigame for you.")
             H.main(s, "Enabled")
             H.slider(s, "Start Delay", "StartDelay", 0, 2, 2, nil, "s")
             H.advanced(s, "lock", function()
@@ -1775,5 +1944,6 @@ do
 end
 
 Entry.Lockpick = setmetatable({ Defaults = lockpickDefaults }, { __call = function(_, ...) return lockpick(...) end })
+Entry.Heal = heal
 -- the loader gets start / stop / buildUI from this table; core.spec and the other tests still see Core through __index
 return setmetatable(Entry, { __index = Core })
