@@ -600,20 +600,20 @@ function M.buildUI(ctx)
         local H = nx.ui(ctx, "vis", function() return nx.vis:Config() end, function(path, value) nx.vis:Set(path, value) end)
         local materials = H.materials()
 
-        local s = H.card("Misc", "Brightness")
-        H.override(s, "Level", "Brightness", 3, { switch = "Enabled", lo = 0, hi = 10, prec = 2 })
+        -- Misc: World (left) and Lighting (right); Auto Lockpick from library.lua lands under World
+        local s = H.card("Misc", "World")
+        H.head(s, "Time of Day", true)
+        H.override(s, "Clock Time", "Time", 12, { switch = "Enabled", lo = 0, hi = 24, prec = 1 }, "Locks the time of day to this hour.")
+        H.head(s, "Fog")
+        H.toggle(s, "Remove Fog", "NoFog", "Clears fog and haze at any distance.")
 
-        s = H.card("Misc", "Exposure")
-        H.override(s, "Level", "Exposure", 0, { switch = "Enabled", lo = -3, hi = 3, prec = 2 })
-
-        s = H.card("Misc", "Ambient Light")
-        H.override(s, "Color", "Ambient", Color3.fromRGB(215, 215, 215), { switch = "Enabled", color = true })
-
-        s = H.card("Misc", "Time Changer")
-        H.override(s, "Clock Time", "Time", 12, { switch = "Enabled", lo = 0, hi = 24, prec = 1 })
-
-        s = H.card("Misc", "No Fog")
-        H.toggle(s, "Enabled", "NoFog")
+        s = H.card("Misc", "Lighting")
+        H.head(s, "Brightness", true)
+        H.override(s, "Level", "Brightness", 3, { switch = "Enabled", lo = 0, hi = 10, prec = 2 }, "Raises the overall picture brightness.")
+        H.head(s, "Exposure")
+        H.override(s, "Level", "Exposure", 0, { switch = "Enabled", lo = -3, hi = 3, prec = 2 }, "Camera exposure: lower is darker, higher is brighter.")
+        H.head(s, "Ambient Color")
+        H.override(s, "Color", "Ambient", Color3.fromRGB(215, 215, 215), { switch = "Enabled", color = true }, "Sets the ambient light color.")
 
         s = H.card("Visuals", "Arms Chams")
         H.toggle(s, "Enabled", "Arms")
@@ -637,7 +637,10 @@ function M.buildUI(ctx)
         H.toggle(s, "Gradient", "BodyGradient")
 
         s = H.card("Visuals", "Chams Settings")
+        H.head(s, "Textures", true)
         H.toggle(s, "Strip Clothing Textures", "StripTextures", "Needed for Color and Material to show on arms and body.")
+
+        H.head(s, "Gradient")
         H.color(s, "Gradient Color A", "GradientA")
         H.color(s, "Gradient Color B", "GradientB")
         H.slider(s, "Gradient Speed", "GradientSpeed", 0.05, 2, 2)

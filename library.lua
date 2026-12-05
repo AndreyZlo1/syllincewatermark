@@ -1571,8 +1571,9 @@ do
             hint(s, text)
             return s
         end
-        function H.head(s, name)
-            keep(s:Divider())
+        -- sub-group inside a card: divider + header (no divider when it opens the card)
+        function H.head(s, name, first)
+            if not first then keep(s:Divider()) end
             return keep(s:Header({ Name = name }))
         end
 
@@ -1761,7 +1762,7 @@ do
             -- last in BuildOrder: cards that modules queued in nx.late land at the bottom of their tabs
             for _, build in nx.late do build() end
             table.clear(nx.late)
-            local s = H.card("Misc", "Auto Lockpick")
+            local s = H.card("Misc", "Auto Lockpick", "Solves the lockpicking minigame for you.")
             H.main(s, "Enabled")
             H.slider(s, "Start Delay", "StartDelay", 0, 2, 2, nil, "s")
             H.advanced(s, "lock", function()

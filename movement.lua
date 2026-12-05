@@ -273,19 +273,23 @@ local function factory(core, opts)
         local free = cfg.Enabled and owned and c and getmetatable(c) == class and not blocked(c, a)
         local tp = free and cfg.ThirdPerson.On and not a.UsingBinoculars
         if not tp or zoomActor ~= a then releaseZoom() end
-        -- the game zeroes Zoom inside Update while first person is locked; lift the lock for that one call
-        local lockedFP, serverFP = self._lockedFP, settings.FIRST_PERSON
+        -- The game zeroes Zoom inside Update while first person is locked (camera._lockedFP or the FIRST_PERSON server
+        -- global). The settings object rejects writes from the client, so the global is shadowed with rawset on the
+        -- proxy itself for this one call and the raw slot is put back afterwards.
+        local lockedFP, rawFP = self._lockedFP, rawget(settings, "FIRST_PERSON")
         if tp then
             if not zoomActor then zoomActor, zoomBefore = a, a.Zoom end
             zoomWritten = number(cfg.ThirdPerson.Distance, 16, 0.5, self._zoomLimit)
             a.Zoom = zoomWritten
-            self._lockedFP, settings.FIRST_PERSON = false, false
+            self._lockedFP = false
+            rawset(settings, "FIRST_PERSON", false)
         end
         releaseSpin()
         releaseLean()
         local result = cameraUpdate(self, input, dt)
         if tp then
-            self._lockedFP, settings.FIRST_PERSON = lockedFP, serverFP
+            self._lockedFP = lockedFP
+            rawset(settings, "FIRST_PERSON", rawFP)
             zoomWritten = a.Zoom
             if input.Z ~= 0 and not (a.CQB or a.ADS) then cfg.ThirdPerson.Distance = math.max(0.5, a.Zoom) end
         end
