@@ -760,65 +760,53 @@ function M.buildUI(ctx)
     nx.whenReady(function()
         local H = nx.ui(ctx, "ka", function() return nx.ka end)
 
-        local s = H.card("Combat", "Kill Aura")
+        local s = H.card("Main", "Kill Aura")
         H.main(s, "Enabled")
         H.choice(s, "Mode", "Mode", { "ASSIST", "AUTO" }, "ASSIST acts on your own swings, AUTO starts swings by itself.")
         H.toggle(s, "Allow While Sprinting", "ForceSprint")
-        H.advanced(s, "ka", function()
-            H.number(s, "Target Scan Interval (s)", "Tick", { min = 0 })
-        end)
-
-        s = H.card("Combat", "Kill Aura · Targets")
         H.toggle(s, "Players", "Players")
         H.toggle(s, "NPCs", "Npcs")
         H.toggle(s, "Zombies", "Zombies")
-        H.advanced(s, "targets", function()
+        H.advanced(s, "ka", function()
+            H.slider(s, "Target Scan Interval", "Tick", 0.01, 0.5, 2, nil, "s")
             H.head(s, "AUTO Priority")
-            H.number(s, "Player Priority", "Priority.player", {}, "Lower number is attacked first. ASSIST uses your aim instead.")
-            H.number(s, "NPC Priority", "Priority.npc")
-            H.number(s, "Zombie Priority", "Priority.zombie")
+            H.slider(s, "Player Priority", "Priority.player", 1, 5, 0, "Lower number is attacked first. ASSIST uses your aim instead.")
+            H.slider(s, "NPC Priority", "Priority.npc", 1, 5, 0)
+            H.slider(s, "Zombie Priority", "Priority.zombie", 1, 5, 0)
         end)
 
-        s = H.card("Combat", "Kill Aura · Reach & Speed")
+        s = H.card("Main", "Kill Aura · Reach & Speed")
         H.main(s, "MeleeMods")
-        H.number(s, "Swing Speed", "SwingSpeed", { positive = true })
-        H.number(s, "Extra Reach", "Tolerance", { min = 0 }, "Added to the weapon reach. The server limit is unknown.")
+        H.slider(s, "Swing Speed", "SwingSpeed", 0.5, 5, 2, nil, "x")
+        H.slider(s, "Extra Reach", "Tolerance", 0, 15, 1, "Added to the weapon reach. The server limit is unknown.")
 
-        s = H.card("Combat", "Kill Aura · Direct Impact", "Sends the impact right after the swing instead of waiting for contact. Not a guaranteed hit.")
+        s = H.card("Main", "Kill Aura · Direct Impact", "Sends the impact right after the swing instead of waiting for contact. Not a guaranteed hit.")
         H.main(s, "Force")
         H.toggle(s, "Impact Steering", "Steer")
 
-        s = H.card("Combat", "Kill Aura · Hit Strategy")
+        s = H.card("Main", "Kill Aura · Hit Strategy")
         H.choice(s, "Strategy", "HitMode", { "DIRECT", "Predicate" }, "DIRECT uses the current position, Predicate leads a moving target.")
-        H.number(s, "Prediction Lead (s)", "PredictSeconds", { min = 0 })
-        H.input(s, "Forced Part", "ForcePart", function(raw) if raw == "" then return false end return raw end,
-            function(v) return v == false and "" or tostring(v) end, "Body part to claim, for example Head. Empty = off.")
-        H.input(s, "Part Priority", "Parts", function(raw)
-            local out = {}
-            for piece in raw:gmatch("[^,]+") do
-                local name = piece:match("^%s*(.-)%s*$")
-                if not name:match("^%w+$") or table.find(out, name) then return nil, "Use unique part names separated by commas" end
-                out[#out + 1] = name
-            end
-            if #out == 0 then return nil, "At least one body part is required" end
-            return out
-        end, function(v) return table.concat(v, ", ") end, "Comma separated, the first available part is used.", "Head, UpperTorso, LowerTorso")
+        H.slider(s, "Prediction Lead", "PredictSeconds", 0, 0.5, 2, nil, "s")
+        H.choice(s, "Forced Part", "ForcePart", { "Off", "Head", "UpperTorso", "LowerTorso" }, "Body part to claim every hit on.", nil, {
+            encode = function(label) return label ~= "Off" and label end,
+            decode = function(value) return value or "Off" end,
+        })
 
-        s = H.card("Combat", "Kill Aura · Line Checks")
+        s = H.card("Main", "Kill Aura · Line Checks")
         H.toggle(s, "Require Line", "NeedLine")
         H.toggle(s, "Victim-only Casts", "Wallbang", "Checks the target body only, so walls are ignored. Not material penetration.")
 
-        s = H.card("Combat", "Kill Aura · Focus")
+        s = H.card("Main", "Kill Aura · Focus")
         H.main(s, "Focus")
-        H.number(s, "Extra Display Radius", "FocusExtra", { min = 0 }, "Display only, does not extend the hit.")
+        H.slider(s, "Extra Display Radius", "FocusExtra", 0, 10, 1, "Display only, does not extend the hit.")
         H.finish()
 
         local V = nx.ui(ctx, "kavis", function() return nx.kaVis end)
-        s = V.card("Combat", "Kill Aura · Target Visual")
+        s = V.card("Main", "Kill Aura · Target Visual")
         V.main(s, "Enabled")
         V.choice(s, "Style", "Style", { "ORBIT", "ORBITFLOW", "ORBIT2", "HELIX2" })
-        V.number(s, "Size", "Size", { positive = true })
-        V.number(s, "Animation Speed", "Speed")
+        V.slider(s, "Size", "Size", 0.25, 3, 2)
+        V.slider(s, "Animation Speed", "Speed", 0.1, 3, 2)
         V.toggle(s, "Pulse On Hit", "Pulse")
         V.toggle(s, "Dim Behind Walls", "Occlude")
         V.finish()

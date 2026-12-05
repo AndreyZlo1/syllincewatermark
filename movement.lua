@@ -522,99 +522,64 @@ local M = { Defaults = defaults }
 
 function M.start()
     local nx = getgenv().__nxLoader
-    nx.whenReady(function() nx.mov, nx.movStats, nx.movScope = factory(nx.core, { Config = nx.seeds.mov }) end)
+    nx.whenReady(function()
+        nx.mov, nx.movStats, nx.movScope = factory(nx.core, { Config = nx.seeds.mov })
+        -- the on-screen mode list has no UI switch, so it starts hidden
+        if not nx.seeds.mov then nx.mov.Binds.Hud = false end
+    end)
 end
 
 function M.buildUI(ctx)
     local nx = getgenv().__nxLoader
     nx.whenReady(function()
         local H = nx.ui(ctx, "mov", function() return nx.mov end)
-        local keyCodes = {}
-        for _, key in Enum.KeyCode:GetEnumItems() do keyCodes[key.Name] = key end
-
-        -- movement owns the desktop keys itself, so the hotkey is also editable as text (F1, Ctrl+F1, ...)
-        local function hotkeyText(s, name, label)
-            local usage = "Use F1, Ctrl+F1, LeftControl+F1, RightControl+F1, or leave empty"
-            H.input(s, label or "Hotkey Text", "Binds." .. name, function(raw)
-                if raw == "" then return "" end
-                local modifier, key = raw:match("^(%w+)%+(%w+)$")
-                if modifier and modifier ~= "Ctrl" and modifier ~= "LeftControl" and modifier ~= "RightControl" then
-                    return nil, usage
-                end
-                key = key or raw
-                if not keyCodes[key] or key == "Unknown" or key == "RightShift" or key == "RightControl" then
-                    return nil, usage
-                end
-                return raw
-            end, function(v) return v end)
-        end
-        -- one card per feature: Enabled + Toggle key + its settings; the hotkey text sits under Advanced
-        local function feature(tab, title, text, name, build)
-            local s = H.card(tab, title, text)
+        -- one card per feature: Enabled + Toggle key + its settings
+        local function feature(title, text, name, build)
+            local s = H.card("Movement", title, text)
             H.main(s, name .. ".On", name)
             if build then build(s) end
-            H.advanced(s, name, function() hotkeyText(s, name) end)
         end
 
-        feature("Movement", "Speed", nil, "Speed", function(s)
-            H.slider(s, "Multiplier", "Speed.Multiplier", 0.1, 20, 2)
+        feature("Speed", nil, "Speed", function(s)
+            H.slider(s, "Multiplier", "Speed.Multiplier", 0.1, 20, 2, nil, "x")
         end)
-        feature("Movement", "Fly", "Space goes up, the game's Sprint key goes down.", "Fly", function(s)
-            H.slider(s, "Speed", "Fly.Speed", 1, 500, 2)
+        feature("Fly", "Space goes up, the game's Sprint key goes down.", "Fly", function(s)
+            H.slider(s, "Speed", "Fly.Speed", 1, 500, 0)
         end)
-        feature("Movement", "No Clip", nil, "NoClip", function(s)
+        feature("No Clip", nil, "NoClip", function(s)
             H.toggle(s, "Keep Floor", "NoClip.Floor", "Keeps real ground under your feet. Off = you fall through it.")
         end)
-        feature("Movement", "Auto Sprint", nil, "AutoSprint")
-        feature("Movement", "Jump Boost", nil, "Jump", function(s)
-            H.slider(s, "Jump Velocity", "Jump.Velocity", 1, 200, 2)
+        feature("Auto Sprint", nil, "AutoSprint")
+        feature("Jump Boost", nil, "Jump", function(s)
+            H.slider(s, "Jump Velocity", "Jump.Velocity", 1, 200, 0)
         end)
-        feature("Movement", "Infinite Jump", nil, "InfiniteJump")
-        feature("Movement", "Bunny Hop", nil, "BunnyHop")
-        feature("Movement", "Strafer", "Instant direction changes on the ground and in the air, without input smoothing.", "Strafer")
-        feature("Movement", "Anti Void", nil, "AntiVoid", function(s)
-            H.slider(s, "Minimum World Y", "AntiVoid.MinY", -10000, 10000, 2)
+        feature("Infinite Jump", nil, "InfiniteJump")
+        feature("Bunny Hop", nil, "BunnyHop")
+        feature("Strafer", "Instant direction changes on the ground and in the air, without input smoothing.", "Strafer")
+        feature("Anti Void", nil, "AntiVoid", function(s)
+            H.slider(s, "Minimum World Y", "AntiVoid.MinY", -1000, 0, 0)
         end)
-        feature("Movement", "No Fall", "Experimental: swaps the fall state in outgoing movement packets. Not proven to prevent damage.", "NoFall")
-        feature("Movement", "Free Gun", "Lets you equip weapons while seated. Client check only; server permission is unproven.", "FreeGun")
-
-        local s = H.card("Movement", "Movement Control")
-        H.toggle(s, "Enabled", "Enabled")
-        H.toggle(s, "Keyboard Hotkeys", "Binds.On")
-        H.button(s, "All Movement Off", function()
-            for key, value in nx.mov do
-                if key ~= "Binds" and type(value) == "table" and value.On ~= nil then value.On = false end
-            end
+        feature("No Fall", "Experimental: swaps the fall state in outgoing movement packets. Not proven to prevent damage.", "NoFall")
+        feature("Free Gun", "Lets you equip weapons while seated. Client check only; server permission is unproven.", "FreeGun")
+        feature("Third Person", nil, "ThirdPerson", function(s)
+            H.slider(s, "Distance", "ThirdPerson.Distance", 1, 50, 1)
         end)
-        H.advanced(s, "control", function()
-            hotkeyText(s, "Master", "Pause Hotkey")
-            hotkeyText(s, "AllOff", "All Off Hotkey")
+        feature("Spin Bot", "Rotates your character while the camera stays still.", "SpinBot", function(s)
+            H.slider(s, "Rotations / Second", "SpinBot.RPS", -30, 30, 1)
         end)
-
-        s = H.card("Movement", "Movement HUD")
-        H.toggle(s, "Enabled", "Binds.Hud")
-        H.number(s, "X", "Binds.X")
-        H.number(s, "Y", "Binds.Y")
-
-        feature("Camera", "Third Person", nil, "ThirdPerson", function(s)
-            H.number(s, "Distance", "ThirdPerson.Distance", { min = 0.5 })
-        end)
-        feature("Camera", "Spin Bot", "Rotates your character while the camera stays still.", "SpinBot", function(s)
-            H.slider(s, "Rotations / Second", "SpinBot.RPS", -30, 30, 2)
-        end)
-        feature("Camera", "Lean Lock", nil, "LeanLock", function(s)
+        feature("Lean Lock", nil, "LeanLock", function(s)
             H.slider(s, "Lean", "LeanLock.Value", -1, 1, 2, "-1 = full left, 1 = full right.")
         end)
-        feature("Camera", "Lean Sprint", nil, "LeanSprint", function(s)
-            H.slider(s, "Roll (degrees)", "LeanSprint.Degrees", -30, 30, 2)
+        feature("Lean Sprint", nil, "LeanSprint", function(s)
+            H.slider(s, "Roll", "LeanSprint.Degrees", -30, 30, 1, nil, "°")
         end)
-        feature("Vehicles", "Vehicle Speed", "Ground vehicles and boats only; helicopters are not affected.", "VehicleSpeed", function(s)
-            H.slider(s, "Speed", "VehicleSpeed.Speed", 1, 500, 2)
-            H.slider(s, "Acceleration", "VehicleSpeed.Acceleration", 1, 1000, 2)
+        feature("Vehicle Speed", "Ground vehicles and boats only; helicopters are not affected.", "VehicleSpeed", function(s)
+            H.slider(s, "Speed", "VehicleSpeed.Speed", 1, 500, 0)
+            H.slider(s, "Acceleration", "VehicleSpeed.Acceleration", 1, 1000, 0)
         end)
-        feature("Vehicles", "Vehicle Fly", "Space goes up, Ctrl goes down.", "VehicleFly", function(s)
-            H.slider(s, "Speed", "VehicleFly.Speed", 1, 500, 2)
-            H.slider(s, "Acceleration", "VehicleFly.Acceleration", 1, 1000, 2)
+        feature("Vehicle Fly", "Space goes up, Ctrl goes down.", "VehicleFly", function(s)
+            H.slider(s, "Speed", "VehicleFly.Speed", 1, 500, 0)
+            H.slider(s, "Acceleration", "VehicleFly.Acceleration", 1, 1000, 0)
             H.toggle(s, "Stabilize", "VehicleFly.Stabilize")
         end)
         H.finish()

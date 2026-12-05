@@ -10,7 +10,6 @@ local function defaults()
         MuzzleAlpha = 0.32,
         PeekBudget = 160,
         TracerFade = 0.95,
-        LabKey = Enum.KeyCode.L,
         Hit = "SHARDS", TargetFx = "STRICT", TargetAnim = "SLIDE", PortalSize = 5.5, CubeFront = 0.92, CubeBack = 0.5, CoverCoast = 0.12, Muzzle = "PEEK", MuzzleDim = 0.85,
     }
 end
@@ -1247,11 +1246,6 @@ local function factory(core, opts)
         stats.renderMs += ms
         if ms > stats.renderWorstMs then stats.renderWorstMs = ms end
     end)
-    scope:Connect(UserInputService.InputBegan, function(input, processed)
-        if not processed and not UserInputService:GetFocusedTextBox() and input.KeyCode == cfg.LabKey then
-            if lab.open then destroyLab() else buildLab() end
-        end
-    end)
 
     local api = {}
     function api:Stop() scope:Destroy() end
@@ -1318,63 +1312,57 @@ function M.buildUI(ctx)
         end
         local H = nx.ui(ctx, "aim", function() return nx.aim:Config() end, setter)
 
-        local s = H.card("Combat", "Silent Aim")
+        local s = H.card("SilentAim", "Silent Aim")
         H.main(s, "Enabled")
-        H.number(s, "FOV (degrees)", "Fov", { positive = true })
-        H.number(s, "Max Distance", "Distance", { min = 0 })
+        H.slider(s, "FOV", "Fov", 1, 180, 0, nil, "°")
+        H.slider(s, "Max Distance", "Distance", 50, 3000, 0)
         H.advanced(s, "silent", function()
-            H.head(s, "Body Multipoint")
-            H.number(s, "Ray Budget", "ResolveBudget", { min = 1, integer = true })
+            H.slider(s, "Body Multipoint Rays", "ResolveBudget", 8, 256, 0)
         end)
 
-        s = H.card("Combat", "Origin Multipoint", "Moves the shot origin around cover so a hidden target can still be hit. Client route only: server acceptance is unproven.")
+        s = H.card("SilentAim", "Origin Multipoint", "Moves the shot origin around cover so a hidden target can still be hit. Client route only: server acceptance is unproven.")
         H.main(s, "OriginMultiPoint")
-        H.number(s, "Max Offset", "OriginMax", { min = 0 })
+        H.slider(s, "Max Offset", "OriginMax", 1, 30, 1)
         H.advanced(s, "origin", function()
-            H.number(s, "Ray Budget", "PeekBudget", { min = 1, integer = true })
-            H.number(s, "Retry Cooldown (s)", "CoverCoast", { min = 0 }, "Wait after a failed search before searching again. 0 = always search.")
+            H.slider(s, "Rays Per Scan", "PeekBudget", 16, 400, 0)
+            H.slider(s, "Retry Cooldown", "CoverCoast", 0, 1, 2, "Wait after a failed search before searching again. 0 = always search.", "s")
         end)
 
-        s = H.card("Combat", "FOV Circle")
+        s = H.card("SilentAim", "FOV Circle")
         H.main(s, "Ring")
 
-        s = H.card("Combat", "Target Marker")
+        s = H.card("SilentAim", "Target Marker")
         H.main(s, "Marker")
         H.choice(s, "Frame Style", "TargetFx", { "STRICT", "BASE", "GLOW", "TAPER", "DASH" })
         H.choice(s, "Animation", "TargetAnim", { "SLIDE", "DRAW", "GLITCH" })
 
-        s = H.card("Combat", "Bullet Tracers")
+        s = H.card("SilentAim", "Bullet Tracers")
         H.main(s, "Bolt")
-        H.number(s, "Fade Time (s)", "TracerFade", { positive = true })
+        H.slider(s, "Fade Time", "TracerFade", 0.1, 3, 2, nil, "s")
 
-        s = H.card("Combat", "Hit Markers", "Shown for hits the client saw land, not a damage confirmation.")
+        s = H.card("SilentAim", "Hit Markers", "Shown for hits the client saw land, not a damage confirmation.")
         H.choice(s, "Style", "Hit", { "CROSS", "SHARDS", "BOLT", "SPLINTER", "OFF" })
 
-        s = H.card("Combat", "Muzzle Visual")
+        s = H.card("SilentAim", "Muzzle Visual")
         H.choice(s, "Mode", "Muzzle", { "ALWAYS", "PEEK", "OFF" }, "PEEK = only while an offset origin is used.")
         H.slider(s, "Opacity", "MuzzleAlpha", 0, 1, 2)
         H.advanced(s, "muzzle", function()
             H.slider(s, "Lens Brightness", "MuzzleDim", 0, 1, 2)
-            H.number(s, "Portal Size (px)", "PortalSize", { positive = true })
-            H.number(s, "Front Edge Brightness", "CubeFront", { min = 0 })
-            H.number(s, "Back Edge Brightness", "CubeBack", { min = 0 })
+            H.slider(s, "Portal Size", "PortalSize", 1, 20, 1)
+            H.slider(s, "Front Edge Brightness", "CubeFront", 0, 2, 2)
+            H.slider(s, "Back Edge Brightness", "CubeBack", 0, 2, 2)
         end)
 
-        -- built last so the preview sits at the bottom of the Combat tab
+        -- built last so the preview sits at the bottom of the tab
         nx.late[#nx.late + 1] = function()
-            local keyCodes = {}
-            for _, key in Enum.KeyCode:GetEnumItems() do keyCodes[key.Name] = key end
-            local p = H.card("Combat", "Local Preview", "Shows the Silent Aim visuals on a test scene. Local only, nothing is sent.")
+            local p = H.card("SilentAim", "Local Preview", "Shows the Silent Aim visuals on a test scene. Local only, nothing is sent.")
             H.button(p, "Open Preview", function() nx.aim:Lab(true, true) end)
             H.button(p, "Close Preview", function() nx.aim:Lab(false) end)
             local speed = p:Slider({ Name = "Preview Speed", Default = 1, Minimum = 0.05, Maximum = 1, Precision = 2,
                 Callback = function(v) if not nx.stopped then nx.aim:LabSpeed(v) end end })
             speed.IgnoreConfig = true
-            H.input(p, "Preview Key", "LabKey", function(raw)
-                local key = keyCodes[raw]
-                if not key or raw == "RightShift" or raw == "RightControl" then return nil, "Use an Enum.KeyCode name; RightShift / RightControl are reserved" end
-                return key
-            end, function(v) return v.Name end)
+            ctx.keybind(p, { Name = "Preview Key", Flag = ctx.flag("nx.aim.key.preview"), Default = Enum.KeyCode.L,
+                Toggle = function() if not nx.stopped then nx.aim:Lab() end end })
         end
         H.finish()
     end)

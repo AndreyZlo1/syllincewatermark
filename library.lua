@@ -1599,10 +1599,14 @@ do
             hint(s, text)
             return el
         end
-        function H.choice(s, name, path, options, text, after)
-            local el = keep(s:Dropdown({ Name = name, Options = options, Default = read(path), Required = true,
-                Search = #options > 8, Callback = function(v)
-                    if muted() or read(path) == v then return end
+        -- codec = { encode = label -> value, decode = value -> label } when the config stores something other than the label
+        function H.choice(s, name, path, options, text, after, codec)
+            local function decode(v) return codec and codec.decode(v) or v end
+            local el = keep(s:Dropdown({ Name = name, Options = options, Default = decode(read(path)), Required = true,
+                Search = #options > 8, Callback = function(label)
+                    if muted() then return end
+                    local v = codec and codec.encode(label) or label
+                    if read(path) == v then return end
                     write(path, v)
                     if after then after(v) end
                 end }, flag(path)))
@@ -1623,63 +1627,29 @@ do
             return list
         end
 
-        -- text field: parse(text) -> value, or nil + message; format(value) -> shown text
-        function H.input(s, name, path, parse, format, text, placeholder, after)
-            local el = keep(s:Input({ Name = name, Default = format(read(path)), Placeholder = placeholder or "",
-                AcceptedCharacters = "All", Callback = function(raw)
-                    if muted() then return end
-                    local v, err = parse(raw)
-                    if v == nil then say(err) return end
-                    if read(path) == v then return end
-                    write(path, v)
-                    if after then after(v) end
-                end }, flag(path)))
-            hint(s, text)
-            return el
-        end
-        -- o = { min, positive, integer, unlimited }
-        function H.number(s, name, path, o, text, after)
-            o = o or {}
-            local function parse(raw)
-                local unlimited = o.unlimited and raw:lower() == "unlimited"
-                local v = unlimited and math.huge or tonumber(raw)
-                if not v or v ~= v or (math.abs(v) == math.huge and not unlimited) then return nil, "Invalid number: " .. name end
-                if (o.min and v < o.min) or (o.positive and v <= 0) or (o.integer and v ~= math.floor(v)) then return nil, "Out of range: " .. name end
-                return v
-            end
-            local function format(v) return (o.unlimited and v == math.huge) and "unlimited" or tostring(v) end
-            return H.input(s, name, path, parse, format, text, nil, after)
-        end
-
-        -- optional override: a switch plus a control; the config holds false while the override is off
-        -- o = { range = {lo, hi}, prec } for a slider, { color = true } for a color, otherwise a number input
+        -- a control with its own switch; while the switch is off the config holds `off` (default false)
+        -- o = { switch = "switch name", off = value, lo, hi, prec } for a slider, { switch, color = true } for a color
         function H.override(s, name, path, default, o, text)
+            local off = o.off == nil and false or o.off
             local current = read(path)
-            local stored = current ~= false and current or default
+            local stored = current ~= off and current or default
+            keep(s:Toggle({ Name = o.switch, Default = current ~= off, Callback = function(v)
+                if muted() then return end
+                write(path, v and stored or off)
+            end }, flag(path) .. ".override"))
             local function apply(v)
                 stored = v
-                if read(path) ~= false then write(path, v) end
+                if read(path) ~= off then write(path, v) end
             end
-            keep(s:Toggle({ Name = name .. " override", Default = current ~= false, Callback = function(v)
-                if muted() then return end
-                write(path, v and stored or false)
-            end }, flag(path) .. ".override"))
             if o.color then
                 keep(s:Colorpicker({ Name = name, Default = stored, Callback = function(c)
                     if not muted() then apply(c) end
                 end }, flag(path)))
-            elseif o.range then
-                keep(s:Slider({ Name = name, Default = math.clamp(stored, o.range[1], o.range[2]), Minimum = o.range[1],
-                    Maximum = o.range[2], Precision = o.prec or 2, Callback = function(v)
+            else
+                keep(s:Slider({ Name = name, Default = math.clamp(stored, o.lo, o.hi), Minimum = o.lo, Maximum = o.hi,
+                    Precision = o.prec or 0, Callback = function(v)
                         if not muted() then apply(v) end
                     end }, flag(path)))
-            else
-                keep(s:Input({ Name = name, Default = tostring(stored), AcceptedCharacters = "All", Callback = function(raw)
-                    if muted() then return end
-                    local v = tonumber(raw)
-                    if not v or v ~= v or math.abs(v) == math.huge then say("Invalid number: " .. name) return end
-                    apply(v)
-                end }, flag(path)))
             end
             hint(s, text)
         end
@@ -1836,15 +1806,12 @@ do
             -- last in BuildOrder: cards that modules queued in nx.late land at the bottom of their tabs
             for _, build in nx.late do build() end
             table.clear(nx.late)
-            local s = H.card("Misc", "Auto Lockpick")
+            local s = H.card("Main", "Auto Lockpick")
             H.main(s, "Enabled")
             H.slider(s, "Window Margin", "Margin", 0, 0.05, 3)
-            H.number(s, "Start Delay (s)", "StartDelay", { min = 0 })
-            H.number(s, "Random Delay (s)", "Jitter", { min = 0 })
+            H.slider(s, "Start Delay", "StartDelay", 0, 2, 2, nil, "s")
+            H.slider(s, "Random Delay", "Jitter", 0, 1, 2, nil, "s")
             H.finish()
-
-            s = H.card("Misc", "Runtime")
-            H.button(s, "Unload Entire Build", function() ctx.Window:Unload() end)
         end)
     end
 end
