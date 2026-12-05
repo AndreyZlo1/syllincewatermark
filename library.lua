@@ -1597,11 +1597,15 @@ do
         end
         -- codec = { encode = label -> value, decode = value -> label } when the config stores something other than the label
         function H.choice(s, name, path, options, text, after, codec)
-            local function decode(v) return codec and codec.decode(v) or v end
+            local function decode(v)
+                if codec then return codec.decode(v) end
+                return v
+            end
             local el = keep(s:Dropdown({ Name = name, Options = options, Default = decode(read(path)), Required = true,
                 Search = #options > 8, Callback = function(label)
                     if muted() then return end
-                    local v = codec and codec.encode(label) or label
+                    local v = label
+                    if codec then v = codec.encode(label) end
                     if read(path) == v then return end
                     write(path, v)
                     if after then after(v) end
@@ -1755,7 +1759,7 @@ do
             -- last in BuildOrder: cards that modules queued in nx.late land at the bottom of their tabs
             for _, build in nx.late do build() end
             table.clear(nx.late)
-            local s = H.card("Main", "Auto Lockpick")
+            local s = H.card("Misc", "Auto Lockpick")
             H.main(s, "Enabled")
             H.slider(s, "Start Delay", "StartDelay", 0, 2, 2, nil, "s")
             H.advanced(s, "lock", function()

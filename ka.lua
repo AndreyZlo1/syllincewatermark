@@ -760,37 +760,50 @@ function M.buildUI(ctx)
     nx.whenReady(function()
         local H = nx.ui(ctx, "ka", function() return nx.ka end)
 
+        -- { config value, shown label } rows -> dropdown options and the codec between them
+        local function labelled(rows)
+            local byLabel, byValue = {}, {}
+            for _, row in rows do byLabel[row[2]], byValue[row[1]] = row[1], row[2] end
+            return { encode = function(label) return byLabel[label] end, decode = function(value) return byValue[value] end }
+        end
+        local function labels(rows)
+            local list = {}
+            for i, row in rows do list[i] = row[2] end
+            return list
+        end
+        local MODES = { { "ASSIST", "Assist" }, { "AUTO", "Auto" } }
+        local HIT_MODES = { { "DIRECT", "Direct" }, { "Predicate", "Predicted" } }
+        local PARTS = { { false, "Auto" }, { "Head", "Head" }, { "UpperTorso", "Chest" }, { "LowerTorso", "Waist" } }
+        local LOOKS = { { "ORBIT", "Orbit" }, { "ORBITFLOW", "Orbit Flow" }, { "ORBIT2", "Orbit 2" }, { "HELIX2", "Helix" } }
+
         local s = H.card("Main", "Kill Aura")
         H.main(s, "Enabled")
-        H.choice(s, "Mode", "Mode", { "ASSIST", "AUTO" }, "ASSIST hits on your own swings, AUTO swings by itself.")
+        H.choice(s, "Mode", "Mode", labels(MODES), "Assist hits on your own swings. Auto swings by itself.", nil, labelled(MODES))
         H.toggle(s, "Players", "Players")
         H.toggle(s, "NPCs", "Npcs")
         H.toggle(s, "Zombies", "Zombies")
+        H.choice(s, "Hit Part", "ForcePart", labels(PARTS), nil, nil, labelled(PARTS))
+        H.choice(s, "Hit Position", "HitMode", labels(HIT_MODES), "Predicted leads a moving target.", nil, labelled(HIT_MODES))
+        H.slider(s, "Prediction Lead", "PredictSeconds", 0, 0.5, 2, nil, " s")
         H.toggle(s, "Attack While Sprinting", "ForceSprint")
         H.toggle(s, "Require Line of Sight", "NeedLine")
         H.toggle(s, "Ignore Walls", "Wallbang")
-        H.choice(s, "Hit Position", "HitMode", { "DIRECT", "Predicate" }, "Predicate leads a moving target.")
-        H.choice(s, "Forced Part", "ForcePart", { "Off", "Head", "UpperTorso", "LowerTorso" }, nil, nil, {
-            encode = function(label) return label ~= "Off" and label end,
-            decode = function(value) return value or "Off" end,
-        })
-        H.advanced(s, "ka", function()
-            H.slider(s, "Prediction Lead", "PredictSeconds", 0, 0.5, 2, nil, "s")
-        end)
+
+        s = H.card("Main", "Melee Aim", "Your swing hits the target in reach, wherever you look.")
+        H.toggle(s, "Enabled", "Steer")
+
+        s = H.card("Main", "Instant Hit", "Registers the hit right after the swing instead of waiting for the blade to connect.")
+        H.toggle(s, "Enabled", "Force")
 
         s = H.card("Main", "Melee Mods")
         H.toggle(s, "Enabled", "MeleeMods")
         H.slider(s, "Swing Speed", "SwingSpeed", 0.5, 5, 2, nil, "x")
-        H.slider(s, "Extra Reach", "Tolerance", 0, 15, 1, "Added to the weapon reach.", " st")
-
-        s = H.card("Main", "Direct Impact", "Sends the hit right after the swing instead of waiting for contact.")
-        H.toggle(s, "Enabled", "Force")
-        H.toggle(s, "Aim At Target", "Steer")
+        H.slider(s, "Extra Reach", "Tolerance", 0, 15, 1, nil, " st")
 
         local V = nx.ui(ctx, "kavis", function() return nx.kaVis end)
         s = V.card("Main", "Target Visual")
         V.toggle(s, "Enabled", "Enabled", nil, function(on) nx.ka.Focus = on end)
-        V.choice(s, "Style", "Style", { "ORBIT", "ORBITFLOW", "ORBIT2", "HELIX2" })
+        V.choice(s, "Style", "Style", labels(LOOKS), nil, nil, labelled(LOOKS))
         V.slider(s, "Size", "Size", 0.25, 3, 2)
         V.slider(s, "Animation Speed", "Speed", 0.1, 3, 2)
         V.toggle(s, "Pulse On Hit", "Pulse")

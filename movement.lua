@@ -9,7 +9,6 @@ local function defaults()
         Jump = { On = false, Velocity = 55 },
         InfiniteJump = { On = false },
         BunnyHop = { On = false },
-        AntiVoid = { On = false, MinY = -50 },
         SpinBot = { On = false, RPS = 6 },
         ThirdPerson = { On = false, Distance = 16 },
         LeanLock = { On = false, Value = 1 },
@@ -24,7 +23,7 @@ local function defaults()
             ThirdPerson = "", SpinBot = "", VehicleSpeed = "", VehicleFly = "",
             NoFall = "", FreeGun = "",
             AutoSprint = "", Jump = "", InfiniteJump = "",
-            BunnyHop = "", AntiVoid = "",
+            BunnyHop = "",
             LeanLock = "", LeanSprint = "",
             Master = "", AllOff = "",
         },
@@ -112,7 +111,6 @@ local function factory(core, opts)
         return not (c.IsSliding or c.IsSwimming or c._localActor.Swimming)
             and (height == hs.Standing or height == hs.Crouching or height == hs.Proning or height == hs.Falling)
     end
-    local safeActor, safePosition, safeRevision
     local scales = setmetatable({}, { __mode = "k" })
     local sprints = setmetatable({}, { __mode = "k" })
     local jumpHeld = setmetatable({}, { __mode = "k" })
@@ -193,22 +191,10 @@ local function factory(core, opts)
         if actor then reason = blocked(self, actor) else reason = "no_actor" end
         stats.free, stats.reason = actor ~= nil and reason == nil, reason or "free"
         if reason then stats.skipped += 1 end
-        if actor ~= safeActor or actor and actor.TeleportRevision ~= safeRevision then
-            safeActor, safePosition, safeRevision = actor, nil, actor and actor.TeleportRevision
-        end
-        if not cfg.AntiVoid.On or reason then safePosition = nil end
         active, flyDelta = nil, nil
         stats.flying = false
         if actor and not reason then
             active = self
-            if cfg.AntiVoid.On then
-                local position = self._groundHitbox and self._groundHitbox.CFrame:PointToWorldSpace(self._position) or self._position
-                if self.IsGrounded and not (cfg.Fly.On or cfg.NoClip.On) then safePosition = position end
-                if safePosition and position.Y < number(cfg.AntiVoid.MinY, -50, -10000, 10000) then
-                    self:Teleport(CF.new(safePosition + up * 0.5), true)
-                    safePosition = nil
-                end
-            end
             if cfg.AutoSprint.On and input.Y < -0.5 and self.IsGrounded and not (actor.ADS or actor.CurrentState.Dragging or settings.NO_SPRINT) then
                 sprints[self] = { before = self.TrySprinting }
                 self.TrySprinting = true
@@ -251,7 +237,6 @@ local function factory(core, opts)
     scope:Patch(class, "Destroy", function(self)
         unscale(self)
         jumpHeld[self] = nil
-        if safeActor == self._localActor then safeActor, safePosition, safeRevision = nil, nil, nil end
         if active == self then active, flyDelta = nil, nil end
         if strafeActor == self._localActor then strafeActor, strafeDirection = nil, nil end
         return destroy(self)
@@ -286,19 +271,21 @@ local function factory(core, opts)
         local a, c = self._localActor, controllers.Controller
         local owned = cameras.Camera == self and core.Actors:GetLocal() == a
         local free = cfg.Enabled and owned and c and getmetatable(c) == class and not blocked(c, a)
-        local client = core.Actors:GetLocalClient()
-        local forceFP = settings.FIRST_PERSON == true or settings.FIRST_PERSON == 2 and client and client.Survivor
-        local tp = free and cfg.ThirdPerson.On and not (forceFP or self._lockedFP or a.UsingBinoculars)
+        local tp = free and cfg.ThirdPerson.On and not a.UsingBinoculars
         if not tp or zoomActor ~= a then releaseZoom() end
+        -- the game zeroes Zoom inside Update while first person is locked; lift the lock for that one call
+        local lockedFP, serverFP = self._lockedFP, settings.FIRST_PERSON
         if tp then
             if not zoomActor then zoomActor, zoomBefore = a, a.Zoom end
             zoomWritten = number(cfg.ThirdPerson.Distance, 16, 0.5, self._zoomLimit)
             a.Zoom = zoomWritten
+            self._lockedFP, settings.FIRST_PERSON = false, false
         end
         releaseSpin()
         releaseLean()
         local result = cameraUpdate(self, input, dt)
         if tp then
+            self._lockedFP, settings.FIRST_PERSON = lockedFP, serverFP
             zoomWritten = a.Zoom
             if input.Z ~= 0 and not (a.CQB or a.ADS) then cfg.ThirdPerson.Distance = math.max(0.5, a.Zoom) end
         end
@@ -440,7 +427,7 @@ local function factory(core, opts)
     local rgb = runtime.Color3 or Color3
     local order = {
         "Speed", "Fly", "NoClip", "Strafer", "ThirdPerson", "SpinBot", "VehicleSpeed", "VehicleFly",
-        "NoFall", "FreeGun", "AutoSprint", "Jump", "InfiniteJump", "BunnyHop", "AntiVoid", "LeanLock", "LeanSprint",
+        "NoFall", "FreeGun", "AutoSprint", "Jump", "InfiniteJump", "BunnyHop", "LeanLock", "LeanSprint",
     }
     local down, focused = {}, true
     local function matches(spec, name)
@@ -510,7 +497,6 @@ local function factory(core, opts)
         releaseLean()
         active, flyDelta, vehicleOwner, vehicleInput = nil, nil, nil, nil
         strafeActor, strafeDirection = nil, nil
-        safeActor, safePosition, safeRevision = nil, nil, nil
         stats.free, stats.flying, stats.spinning, stats.reason = false, false, false, "stopped"
     end)
     return cfg, stats, scope
@@ -545,21 +531,29 @@ function M.buildUI(ctx)
         H.main(s, "NoClip.On")
         H.toggle(s, "Keep Floor", "NoClip.Floor", "Off = you fall through the ground.")
 
-        s = H.card("Movement", "Jump")
-        H.toggle(s, "Jump Boost", "Jump.On")
-        H.slider(s, "Jump Velocity", "Jump.Velocity", 1, 200, 0)
-        H.toggle(s, "Infinite Jump", "InfiniteJump.On")
-        H.toggle(s, "Bunny Hop", "BunnyHop.On")
+        s = H.card("Movement", "High Jump")
+        H.main(s, "Jump.On")
+        H.slider(s, "Jump Power", "Jump.Velocity", 1, 200, 0)
 
-        s = H.card("Movement", "Assists")
-        H.toggle(s, "Auto Sprint", "AutoSprint.On")
-        H.toggle(s, "Strafer", "Strafer.On", "Instant direction changes, no input smoothing.")
-        H.toggle(s, "Anti Void", "AntiVoid.On")
-        H.slider(s, "Anti Void Height", "AntiVoid.MinY", -1000, 0, 0, "You are returned to safe ground below this height.", " st")
-        H.toggle(s, "No Fall", "NoFall.On", "Experimental, damage prevention is unproven.")
-        H.toggle(s, "Free Gun", "FreeGun.On", "Equip weapons while seated.")
+        s = H.card("Movement", "Infinite Jump")
+        H.main(s, "InfiniteJump.On")
 
-        s = H.card("Movement", "Third Person")
+        s = H.card("Movement", "Bunny Hop")
+        H.main(s, "BunnyHop.On")
+
+        s = H.card("Movement", "Auto Sprint")
+        H.main(s, "AutoSprint.On")
+
+        s = H.card("Movement", "Strafer", "Instant direction changes, no input smoothing.")
+        H.main(s, "Strafer.On")
+
+        s = H.card("Movement", "No Fall", "Experimental, damage prevention is unproven.")
+        H.main(s, "NoFall.On")
+
+        s = H.card("Movement", "Equip While Seated")
+        H.main(s, "FreeGun.On")
+
+        s = H.card("Movement", "Third Person", "Works while the game locks first person.")
         H.main(s, "ThirdPerson.On")
         H.slider(s, "Distance", "ThirdPerson.Distance", 1, 50, 1, nil, " st")
 
@@ -567,11 +561,13 @@ function M.buildUI(ctx)
         H.main(s, "SpinBot.On")
         H.slider(s, "Speed", "SpinBot.RPS", -30, 30, 1, nil, " rps")
 
-        s = H.card("Movement", "Lean")
-        H.toggle(s, "Lean Lock", "LeanLock.On")
+        s = H.card("Movement", "Lean Lock")
+        H.main(s, "LeanLock.On")
         H.slider(s, "Lean", "LeanLock.Value", -1, 1, 2, "-1 = full left, 1 = full right.")
-        H.toggle(s, "Lean Sprint", "LeanSprint.On")
-        H.slider(s, "Sprint Roll", "LeanSprint.Degrees", -30, 30, 1, nil, "°")
+
+        s = H.card("Movement", "Sprint Roll", "Tilts the camera while sprinting.")
+        H.main(s, "LeanSprint.On")
+        H.slider(s, "Angle", "LeanSprint.Degrees", -30, 30, 1, nil, "°")
 
         s = H.card("Movement", "Vehicle Speed", "Ground vehicles and boats, not helicopters.")
         H.main(s, "VehicleSpeed.On")

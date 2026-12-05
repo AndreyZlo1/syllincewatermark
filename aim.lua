@@ -4,25 +4,35 @@ local function defaults()
         Fov = 40,
         Distance = 1200,
         ResolveBudget = 72,
+        Players = true, Npcs = true, Zombies = true,
+        Priority = "Crosshair",
+        HeadOnly = false,
+        HitChance = 100,
+        Prediction = true,
+        AimingOnly = false,
         OriginMultiPoint = true,
         OriginMax = 12,
         Ring = true, Marker = true, Bolt = true,
         RingColor = Color3.fromRGB(236, 244, 240),
         MarkerColor = false,
         MarkerAlpha = 1,
+        MuzzleVisual = true,
         MuzzleAlpha = 0.32,
         PeekBudget = 160,
         TracerFade = 0.95,
-        Hit = "SHARDS", TargetFx = "STRICT", TargetAnim = "SLIDE", PortalSize = 5.5, CubeFront = 0.92, CubeBack = 0.5, CoverCoast = 0.12, Muzzle = "PEEK", MuzzleDim = 0.85,
+        HitMarker = true, Hit = "SHARDS", HitColor = Color3.fromRGB(255, 196, 92),
+        TargetFx = "STRICT", TargetAnim = "SLIDE", PortalSize = 5.5, CubeFront = 0.92, CubeBack = 0.5, CoverCoast = 0.12, Muzzle = "PEEK", MuzzleDim = 0.85,
     }
 end
+
+local KIND_KEY = { player = "Players", npc = "Npcs", zombie = "Zombies" }
 
 local function factory(core, opts)
     opts = opts or {}
     local cfg = defaults()
     for k, v in opts.Config or {} do cfg[k] = v end
 
-    local RunService, UserInputService, Workspace = game:GetService("RunService"), game:GetService("UserInputService"), game:GetService("Workspace")
+    local RunService = game:GetService("RunService")
     local sin, cos, floor, sqrt, tan, rad, clamp, min, max, abs = math.sin, math.cos, math.floor, math.sqrt, math.tan, math.rad, math.clamp, math.min, math.max, math.abs
     local scope = core:NewScope("aim")
     local class = core.Modules:Need("FirearmInventory")
@@ -30,7 +40,7 @@ local function factory(core, opts)
     local flight = core.Flight
     local project = core.View.Project
 
-    local PAPER, INK, WHITE = Color3.fromRGB(236, 244, 240), Color3.fromRGB(8, 10, 14), Color3.new(1, 1, 1)
+    local INK, WHITE = Color3.fromRGB(8, 10, 14), Color3.new(1, 1, 1)
     local D = core.Draw.new({ TextSize = 13, Font = 2, OutlineColor = INK })
 
     local linePool, quadPool = {}, {}
@@ -39,11 +49,7 @@ local function factory(core, opts)
     local topLines, topTris, tlu, ttu, hiTL, hiTT = {}, {}, 0, 0, 0, 0
     local TOPZ = 1900000000
     local PXK = 700
-    local pace = { k = 1, v0 = 0, r0 = 0 }
-    local function clock()
-        if pace.k == 1 then return os.clock() end
-        return pace.v0 + (os.clock() - pace.r0) * pace.k
-    end
+    local clock = os.clock
     local function flat(x1, y1, x2, y2, col, th, a)
         lu += 1
         local w = linePool[lu]
@@ -67,7 +73,6 @@ local function factory(core, opts)
     end
 
     local TRACE_HI, PEEK_COL = Color3.fromRGB(255, 244, 222), Color3.fromRGB(110, 205, 245)
-    local HOT = Color3.fromRGB(255, 196, 92)
     local TIER_PLAYER, TIER_NPC = Color3.fromRGB(255, 70, 70), Color3.fromRGB(184, 96, 255)
     local function thin(a, b, col, alpha, width)
         local ax, ay, az = project(a)
@@ -189,9 +194,7 @@ local function factory(core, opts)
         if not w then w = D.newTri(210000 + tu) triPool[tu] = w end
         D.tri(w, ax, ay, bx, by, cx, cy, col, alpha)
     end
-    local HEAD_COL = Color3.fromRGB(255, 64, 84)
     local function eo(x) x = clamp(x, 0, 1) return 1 - (1 - x) ^ 3 end
-    local function ob(x) x = clamp(x, 0, 1) - 1 return 1 + x * x * (2.70158 * x + 1.70158) end
     local function glow(x1, y1, x2, y2, col, th, a)
         flat(x1, y1, x2, y2, col, th * 3.4, a * 0.1)
         flat(x1, y1, x2, y2, col, th * 1.9, a * 0.26)
@@ -245,8 +248,8 @@ local function factory(core, opts)
             frameCorners4[q * 4 + j + 1] = { math.sign(x) * sqrt(abs(x)), math.sign(y) * sqrt(abs(y)) }
         end
     end
-    local FX_NAMES, ANIM_NAMES, HIT_NAMES = { "STRICT", "BASE", "GLOW", "TAPER", "DASH" }, { "SLIDE", "DRAW", "GLITCH" }, { "CROSS", "SHARDS", "BOLT", "SPLINTER", "OFF" }
-    local MUZZLE_NAMES = { "ALWAYS", "PEEK", "OFF" }
+    local FX_NAMES, ANIM_NAMES, HIT_NAMES = { "STRICT", "BASE", "GLOW", "TAPER", "DASH" }, { "SLIDE", "DRAW", "GLITCH" }, { "SHARDS", "BOLT" }
+    local MUZZLE_NAMES = { "ALWAYS", "PEEK" }
     local function anim(kind, p, appearing, q, t)
         if kind == "DRAW" then
             if appearing then
@@ -438,14 +441,6 @@ local function factory(core, opts)
     end
     local function thick(th, S) return max(th * S / 14, 0.7) end
     local HITFX = {
-        CROSS = function(cx, cy, e, S, col, head, a)
-            local q = ob(e / 0.14)
-            local r1, len = S * (1.15 - 0.85 * min(q, 1)), S * (0.95 - 0.45 * min(q, 1))
-            for k = 0, 3 do
-                local ang = math.pi / 4 + k * math.pi / 2
-                shardAt(cx + cos(ang) * (r1 + len * 0.4), cy + sin(ang) * (r1 + len * 0.4), cos(ang), sin(ang), len, len * 0.18, grad(k / 4, e, col, 0.1), a)
-            end
-        end,
         SHARDS = function(cx, cy, e, S, col, head, a, seed)
             local n = head and 14 or 10
             if e < 0.1 then
@@ -504,22 +499,6 @@ local function factory(core, opts)
                 end
             end
         end,
-        SPLINTER = function(cx, cy, e, S, col, head, a, seed)
-            local n = head and 20 or 14
-            local k = clamp(e / 0.32, 0, 1)
-            for i = 0, n - 1 do
-                local ang = i / n * 6.2832 + hn(i, 3, seed) * 0.4
-                local v = 0.55 + 0.45 * abs(hn(i, 5, seed))
-                local rHead = S * (0.3 + 4.2 * v * eo(k))
-                local rTail = max(rHead - S * (0.8 + 2.2 * v) * (1 - k) ^ 0.8, S * 0.2)
-                local dx, dy = cos(ang), sin(ang)
-                for s = 0, 2 do
-                    local u0, u1 = s / 3, (s + 1) / 3
-                    local r0, r1 = rTail + (rHead - rTail) * u0, rTail + (rHead - rTail) * u1
-                    tglow(cx + dx * r0, cy + dy * r0, cx + dx * r1, cy + dy * r1, grad(i / n + u1 * 0.5 + e * 1.5, 0, col, 0.7 * u1 * u1), thick(0.7 + 1.3 * u1, S), a * (0.25 + 0.75 * u1) * (1 - k * 0.6))
-                end
-            end
-        end,
     }
     local function drawHits(now)
         for i = 1, 8 do
@@ -528,11 +507,10 @@ local function factory(core, opts)
                 local e = now - h.at
                 if e >= 0.75 then hits[i] = nil
                 elseif e >= 0 then
-                    local fx = HITFX[h.v or cfg.Hit]
                     local cx, cy, z = project(h.pos)
-                    if fx and z > 0.1 then
+                    if z > 0.1 then
                         local a = clamp(e / 0.025, 0, 1) * (1 - clamp((e - 0.3) / 0.45, 0, 1))
-                        fx(cx, cy, e, clamp(PXK * 0.55 / z, 5, 15) * (h.head and 1.3 or 1), h.head and HEAD_COL or HOT, h.head, a, h.seed or 0)
+                        HITFX[cfg.Hit](cx, cy, e, clamp(PXK * 0.55 / z, 5, 15) * (h.head and 1.3 or 1), cfg.HitColor, h.head, a, h.seed)
                     end
                 end
             end
@@ -621,14 +599,16 @@ local function factory(core, opts)
         coast.at = nil
         local n, cx, cy, r2 = 0, vp.X * 0.5, vp.Y * 0.5, radius * radius
         for _, a in core.Actors:GetAll() do
-            if (a.Zombie ~= true or a.UseClient) and core.Actors:IsTarget(a) then
+            if (a.Zombie ~= true or a.UseClient) and cfg[KIND_KEY[core.Actors:Kind(a)]] and core.Actors:IsTarget(a) then
                 velocity(a, now)
-                if (a.Position - origin).Magnitude <= cfg.Distance then
+                local dist = (a.Position - origin).Magnitude
+                if dist <= cfg.Distance then
                     local x, y, z = project(a.Position + Vector3.new(0, 1.5, 0))
-                    local score = (x - cx) ^ 2 + (y - cy) ^ 2
-                    if z > 0 and score < r2 then
+                    local offset = (x - cx) ^ 2 + (y - cy) ^ 2
+                    if z > 0 and offset < r2 then
                         n += 1
                         local at = n
+                        local score = cfg.Priority == "Distance" and dist or offset
                         while at > 1 and rankedScores[at - 1] > score do
                             rankedActors[at], rankedScores[at] = rankedActors[at - 1], rankedScores[at - 1]
                             at -= 1
@@ -665,6 +645,7 @@ local function factory(core, opts)
             local i = (resume + k - 2) % n + 1
             local a = rankedActors[i]
             local part, point, why, spent, lp = combat:Resolve(a, origin, max(1, floor(left / (n - k + 1))))
+            if part and cfg.HeadOnly and part ~= a.Parts.Head then part, why = nil, "covered" end
             left -= spent
             worst = why
             if part then
@@ -711,7 +692,7 @@ local function factory(core, opts)
         if not combat:Clear(origin, point, selPart) then stats.lastReason = "closed_at_fire" return nil end
         local b = core.Inventory:GetBallistics()
         if not b or (point - origin).Magnitude > b.Range then stats.lastReason = "outside_weapon_range" return nil end
-        local v = history[selected] and history[selected].v or Vector3.zero
+        local v = cfg.Prediction and history[selected] and history[selected].v or Vector3.zero
         local d = point - origin
         local ux, uy, uz, t, res = flight.Solve(d.X, d.Y, d.Z, v.X, v.Y, v.Z, b.Speed, 3)
         if not ux then stats.lastReason = "no_ballistic_root" return nil end
@@ -757,11 +738,13 @@ local function factory(core, opts)
         return uid
     end)
     scope:Patch(class, "Discharge", function(self, ...)
-        if not cfg.Enabled or self ~= core.Inventory:GetFirearm() then return originalDischarge(self, ...) end
+        if not cfg.Enabled or self ~= core.Inventory:GetFirearm() or (cfg.AimingOnly and not (self._actor and self._actor.ADS)) then
+            return originalDischarge(self, ...)
+        end
         local cf = originalMuzzle(self)
         local point
         shotCF = nil
-        if cf then shotCF, point = solve(self, cf.Position) end
+        if cf and math.random() * 100 < cfg.HitChance then shotCF, point = solve(self, cf.Position) end
         local entry = { t = os.clock(), redirected = false, reason = stats.lastReason, part = selPart and selPart.Name, target = selected, aimed = point, hp0 = selected and selected.Health, muzzle = cf and cf.Position, pellets = {} }
         if shotCF then
             stats.redirects += 1
@@ -986,7 +969,7 @@ local function factory(core, opts)
     local muz = { peeking = false, at = 0 }
     local function drawMuzzle(now, cf, raw, peeking)
         local style = cfg.Muzzle
-        if style == "OFF" or (style == "PEEK" and not peeking) then return false end
+        if not cfg.MuzzleVisual or (style == "PEEK" and not peeking) then return false end
         local a0 = traceOrigin(cf and cf.Position)
         if peeking ~= muz.peeking then muz.peeking, muz.at = peeking, now end
         if peeking then portal(a0, peekOrigin, raw, now, now - muz.at)
@@ -1015,203 +998,6 @@ local function factory(core, opts)
             if p >= 1 then esp.out = nil else drawTarget(esp.out.raw, esp.out.base, now, p, false) end
         end
     end
-    local lab = { open = false, folder = nil, stations = {}, simRows = {}, t0 = 0, hold = nil, name = {}, sub = {} }
-    local function block(name, size, cf, color, material, parent)
-        local p = Instance.new("Part")
-        p.Name, p.Size, p.CFrame, p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery = name, size, cf, true, false, false, false
-        p.Material, p.Color, p.CastShadow, p.Parent = material or Enum.Material.Neon, color, false, parent
-        return p
-    end
-    local BODY_COLOR, HEAD_COLOR, MINT_EDGE = Color3.fromRGB(104, 122, 140), Color3.fromRGB(206, 182, 156), Color3.fromRGB(90, 255, 70)
-    local PAPER_DIM = Color3.fromRGB(150, 166, 180)
-    local function mannequin(base, model)
-        local parts = {}
-        local function limb(name, size, x, y) parts[name] = block(name, size, base * CFrame.new(x, y, 0), name == "Head" and HEAD_COLOR or BODY_COLOR, nil, model) end
-        limb("Head", Vector3.new(1.2, 1.2, 1.2), 0, 5.5)
-        limb("UpperTorso", Vector3.new(2, 2, 1), 0, 4)
-        limb("LowerTorso", Vector3.new(1.6, 0.5, 0.9), 0, 2.85)
-        for _, side in { "Left", "Right" } do
-            local s = side == "Left" and -1 or 1
-            limb(side .. "UpperArm", Vector3.new(0.65, 1.7, 0.65), s * 1.45, 4.2)
-            limb(side .. "LowerArm", Vector3.new(0.6, 1, 0.6), s * 1.45, 2.85)
-            limb(side .. "UpperLeg", Vector3.new(0.7, 1.9, 0.75), s * 0.5, 1.55)
-            limb(side .. "LowerLeg", Vector3.new(0.65, 1.2, 0.7), s * 0.5, 0.35)
-        end
-        return parts
-    end
-    local function destroyLab()
-        lab.open = false
-        pace.k = 1
-        for _, w in lab.name do D.hide(w) end
-        for _, w in lab.sub do D.hide(w) end
-        if lab.folder then lab.folder:Destroy() end
-        lab.folder, lab.stations, lab.simRows = nil, {}, {}
-    end
-
-    local ROW_X = { { -10.75, -6.45, -2.15, 2.15, 6.45, 10.75 }, { -8.6, -4.3, 0, 4.3, 8.6 } }
-    local STATIONS = {
-        { row = 1, kind = "mp", name = "SERVER MUZZLE", note = "idle / direct / peek" },
-        { row = 1, kind = "trace", name = "TRACER", note = "lightning" },
-        { row = 1, kind = "hit", v = "SHARDS", name = "HIT SHARDS" },
-        { row = 1, kind = "hit", v = "BOLT", name = "HIT BOLT" },
-        { row = 1, kind = "hit", v = "SPLINTER", name = "HIT SPLINTER" },
-        { row = 1, kind = "hit", v = "CROSS", name = "HIT CROSS" },
-        { row = 2, kind = "esp", fx = "STRICT", name = "ESP STRICT" },
-        { row = 2, kind = "esp", fx = "GLOW", name = "ESP GLOW" },
-        { row = 2, kind = "esp", fx = "TAPER", name = "ESP TAPER" },
-        { row = 2, kind = "esp", fx = "BASE", name = "ESP BASE" },
-        { row = 2, kind = "esp", fx = "DASH", name = "ESP DASH" },
-    }
-    local function findSpot(actor, look, filter, eye)
-        local rp = RaycastParams.new()
-        rp.FilterType, rp.FilterDescendantsInstances = Enum.RaycastFilterType.Exclude, filter
-        local op = OverlapParams.new()
-        op.FilterType, op.FilterDescendantsInstances = Enum.RaycastFilterType.Exclude, filter
-        local sights = {}
-        for row, xs in ROW_X do
-            for _, x in xs do sights[#sights + 1] = Vector3.new(x, 5.5, row == 1 and 0 or -11) end
-        end
-        local full = 10 + #sights
-        local best, bestScore
-        for _, dist in { 19, 16, 13, 10 } do
-            for _, deg in { 0, 20, -20, 40, -40 } do
-                local dir = CFrame.Angles(0, rad(deg), 0):VectorToWorldSpace(look)
-                local spot = actor.Position + dir * dist
-                local hit = Workspace:Raycast(spot + Vector3.new(0, 6, 0), Vector3.new(0, -40, 0), rp)
-                if hit and hit.Normal.Y > 0.9 then
-                    local frame = CFrame.lookAt(Vector3.new(spot.X, hit.Position.Y, spot.Z), Vector3.new(spot.X, hit.Position.Y, spot.Z) + dir)
-                    local score = #Workspace:GetPartBoundsInBox(frame * CFrame.new(0, 4.6, -6.5), Vector3.new(27, 8, 21), op) == 0 and 10 or 0
-                    for _, p in sights do
-                        local target = frame:PointToWorldSpace(p)
-                        if not Workspace:Raycast(eye, target - eye, rp) then score += 1 end
-                    end
-                    if score == full then return frame, true, score, full end
-                    if not bestScore or score > bestScore then best, bestScore = frame, score end
-                end
-            end
-        end
-        return best, false, bestScore, full
-    end
-    local function buildLab(demo)
-        local actor = core.Actors:GetLocal()
-        if not actor and not demo then warn("[aim] lab needs a spawned character (aim:Lab(true, true) previews it without one)") return false end
-        destroyLab()
-        core.View.Update()
-        local eye, look = core.View.Basis()
-        if not look then warn("[aim] lab: camera is not ready") return false end
-        local flatLook = Vector3.new(look.X, 0, look.Z)
-        flatLook = flatLook.Magnitude > 0.01 and flatLook.Unit or Vector3.zAxis
-        local frame
-        if demo then
-            local at = eye + flatLook * 22 - Vector3.new(0, 3.8, 0)
-            frame = CFrame.lookAt(at, at + flatLook)
-        else
-            local free, score, full
-            frame, free, score, full = findSpot(actor, flatLook, { Workspace.CurrentCamera, actor.Character }, eye)
-            if not frame or score < full * 0.6 then
-                local at = eye + flatLook * 22 - Vector3.new(0, 3.8, 0)
-                frame = CFrame.lookAt(at, at + flatLook)
-                warn(("[aim] lab: no open floor here (best spot %s/%s), built floating in front of you"):format(tostring(score), tostring(full)))
-            elseif not free then
-                warn((" [aim] lab: no perfect spot (score %d/%d: map geometry is in the box or in the line of sight). Built at the best one; turn toward open ground and press L twice for a cleaner view"):format(score, full))
-            end
-        end
-        local folder = Instance.new("Folder")
-        folder.Name = "BRM5_AimLab_LOCAL"
-        folder.Parent = Workspace
-        lab.folder, lab.stations, lab.simRows = folder, {}, {}
-        local function pad(f, w, d)
-            block("Pad", Vector3.new(w, 0.3, d), f * CFrame.new(0, 0.05, 0), Color3.fromRGB(20, 24, 30), Enum.Material.SmoothPlastic, folder)
-            for _, e in { { 0, d / 2 - 0.1, w, 0.1 }, { 0, -d / 2 + 0.1, w, 0.1 }, { w / 2 - 0.1, 0, 0.1, d }, { -w / 2 + 0.1, 0, 0.1, d } } do
-                block("Edge", Vector3.new(e[3], 0.12, e[4]), f * CFrame.new(e[1], 0.22, e[2]), MINT_EDGE, nil, folder)
-            end
-        end
-        pad(frame, 26, 7)
-        pad(frame * CFrame.new(0, 0, -11), 26, 7)
-        local count = { 0, 0 }
-        for idx, def in STATIONS do
-            count[def.row] += 1
-            local base = frame * CFrame.new(ROW_X[def.row][count[def.row]], 0.2, def.row == 1 and 0 or -11)
-            local model = Instance.new("Model")
-            model.Name = def.name
-            model.Parent = folder
-            local parts = mannequin(base, model)
-            lab.stations[idx] = { def = def, base = base, head = parts.Head, chest = parts.UpperTorso }
-            for _, set in { lab.name, lab.sub } do
-                set[idx] = set[idx] or D.newText(230000 + idx)
-                set[idx].raw.Center = true
-            end
-        end
-        lab.t0, lab.open = clock(), true
-        return true
-    end
-
-    local ANIM_CYCLE = 3.4
-    local function pushHit(pos, at, head, v)
-        hitCursor = hitCursor % 8 + 1
-        hits[hitCursor] = { pos = pos, at = at, head = head, v = v, seed = math.random() * 50 }
-    end
-    local function fireTrace(st, muzzle, now)
-        local target = st.chest.Position
-        lab.simRows[#lab.simRows + 1] = { from = muzzle, born = now, pos = target, flightT = 0.05, landedAt = now + 0.05 }
-        pushHit(target, now + 0.05, false)
-    end
-    local function drawLab(vp, now)
-        local _, camLook, camRight, camUp = core.View.Basis()
-        local handler = core.Inventory:GetFirearm()
-        local mcf = handler and originalMuzzle(handler)
-        local muzzle = traceOrigin(mcf and mcf.Position)
-        local clock = lab.hold or (now - lab.t0)
-        for i, st in lab.stations do
-            local def = st.def
-            local sub = def.note or ""
-            local live = (def.v and def.v == cfg.Hit) or (def.fx and def.fx == cfg.TargetFx)
-            if def.kind == "esp" then sub = ANIM_NAMES[floor(clock / ANIM_CYCLE) % 3 + 1]
-            elseif def.kind == "hit" then sub = (floor(clock / 2.6) % 2 == 1) and "HEAD" or "CHEST" end
-            local lx, ly, lz = project(st.base:PointToWorldSpace(Vector3.new(0, 0.1, 3.4)))
-            if lz > 0.1 then
-                D.text(lab.name[i], def.name .. (live and "  [LIVE]" or ""), lx, ly, PAPER, 1, 14)
-                D.text(lab.sub[i], sub, lx, ly + 16, PAPER_DIM, 1, 13)
-            else D.hide(lab.name[i]) D.hide(lab.sub[i]) end
-            if def.kind == "mp" then
-                local cyc = clock % 9
-                local phase = floor(cyc / 3)
-                local ph = cyc - phase * 3
-                local head = st.head.Position
-                if phase == 0 then
-                    muzzleLens(muzzle, nil, camLook, now)
-                elseif ph >= 0.2 and ph < 2.8 then
-                    if phase == 2 then portal(muzzle, muzzle + camRight * 2 + camUp * 0.7, head, now, ph - 0.2)
-                    else muzzleLens(muzzle, head, camLook, now) end
-                    drawTarget(head, phase == 2 and PEEK_COL or TIER_PLAYER, now, 1, true)
-                end
-            elseif def.kind == "trace" then
-                local idx = floor(clock / 3)
-                if st.idx ~= idx then st.idx = idx fireTrace(st, muzzle, now) end
-            elseif def.kind == "hit" then
-                local idx = floor(clock / 2.6)
-                if st.idx ~= idx then
-                    st.idx = idx
-                    local head = idx % 2 == 1
-                    pushHit((head and st.head or st.chest).Position, now, head, def.v)
-                end
-            else
-                local cyc = clock % ANIM_CYCLE
-                local kind = ANIM_NAMES[floor(clock / ANIM_CYCLE) % 3 + 1]
-                local raw = st.chest.Position + Vector3.new(0, 0.5, 0)
-                if cyc < APPEAR then drawTarget(raw, TIER_PLAYER, now, cyc / APPEAR, true, def.fx, kind)
-                elseif cyc < 2.4 then drawTarget(raw, TIER_PLAYER, now, 1, true, def.fx, kind)
-                elseif cyc < 2.4 + OUT then drawTarget(raw, TIER_PLAYER, now, (cyc - 2.4) / OUT, false, def.fx, kind) end
-            end
-        end
-        local rows = lab.simRows
-        for i = #rows, 1, -1 do
-            local row = rows[i]
-            if now - row.landedAt > cfg.TracerFade + 0.05 then table.remove(rows, i)
-            else drawShot(row, row.from:Lerp(row.pos, clamp((now - row.born) / row.flightT, 0, 1)), now) end
-        end
-    end
-
     local function render()
         local vp, fov = core.View.Update()
         if not vp then return end
@@ -1220,9 +1006,8 @@ local function factory(core, opts)
         local localActor = core.Actors:GetLocal()
         local handler = core.Inventory:GetFirearm()
         local active = cfg.Enabled and localActor and core.Actors:IsAlive(localActor) and handler ~= nil
-        if lab.open then drawLab(vp, now) end
         if cfg.Bolt then drawRounds(now) end
-        if cfg.Hit ~= "OFF" then drawHits(now) end
+        if cfg.HitMarker then drawHits(now) end
         if not active then
             D.hideRing(ring)
             esp.key, esp.out = nil, nil
@@ -1239,7 +1024,7 @@ local function factory(core, opts)
         if cfg.Ring then D.ring(ring, vp.X * 0.5, vp.Y * 0.5, radius, cfg.RingColor, 1, 0.65) else D.hideRing(ring) end
         drawMarker(now, cf)
     end
-    scope:Defer(function() destroyLab() D.removeAll() end)
+    scope:Defer(function() D.removeAll() end)
     scope:Connect(RunService.RenderStepped, function()
         local t0 = os.clock()
         render()
@@ -1256,7 +1041,7 @@ local function factory(core, opts)
     function api:Config() return cfg end
     function api:Stats()
         local s = table.clone(stats)
-        s.state, s.lab = stateName, lab.open
+        s.state = stateName
         s.scanAvgMs = s.scans > 0 and s.scanMs / s.scans or 0
         s.renderAvgMs = s.frames > 0 and s.renderMs / s.frames or 0
         s.drawings = D.count()
@@ -1273,17 +1058,6 @@ local function factory(core, opts)
             cfg[key] = value
         end
         return cfg.Hit, cfg.TargetFx, cfg.TargetAnim, cfg.Muzzle
-    end
-    function api:Lab(on, demo)
-        if on == nil then on = not lab.open end
-        if on then return lab.open or buildLab(demo) end
-        destroyLab()
-        return false
-    end
-    function api:LabHold(seconds) lab.hold = seconds end
-    function api:LabSpeed(k)
-        pace.v0, pace.r0, pace.k = clock(), os.clock(), clamp(k or 1, 0.05, 1)
-        return pace.k
     end
     function api:DryRun()
         local h = core.Inventory:GetFirearm()
@@ -1316,42 +1090,55 @@ function M.buildUI(ctx)
         end
         local H = nx.ui(ctx, "aim", function() return nx.aim:Config() end, setter)
 
+        local upper = {
+            encode = string.upper,
+            decode = function(value) return value:sub(1, 1) .. value:sub(2):lower() end,
+        }
+
         local s = H.card("SilentAim", "Silent Aim")
         H.main(s, "Enabled")
+        H.toggle(s, "Only While Aiming", "AimingOnly")
         H.slider(s, "FOV", "Fov", 1, 180, 0, nil, "°")
         H.slider(s, "Max Distance", "Distance", 50, 3000, 0, nil, " st")
         H.toggle(s, "FOV Circle", "Ring")
         H.color(s, "Circle Color", "RingColor")
 
+        s = H.card("SilentAim", "Targeting")
+        H.toggle(s, "Players", "Players")
+        H.toggle(s, "NPCs", "Npcs")
+        H.toggle(s, "Zombies", "Zombies")
+        H.choice(s, "Priority", "Priority", { "Crosshair", "Distance" })
+        H.toggle(s, "Head Only", "HeadOnly")
+        H.slider(s, "Hit Chance", "HitChance", 1, 100, 0, nil, "%")
+        H.toggle(s, "Prediction", "Prediction")
+
         s = H.card("SilentAim", "Origin Multipoint", "Shoots from around cover. Server acceptance is unproven.")
         H.toggle(s, "Enabled", "OriginMultiPoint")
         H.slider(s, "Max Offset", "OriginMax", 1, 30, 1, nil, " st")
 
-        s = H.card("SilentAim", "Aim Visuals")
-        H.toggle(s, "Target Marker", "Marker")
-        H.override(s, "Marker Color", "MarkerColor", Color3.fromRGB(255, 70, 70), { switch = "Custom Marker Color", color = true })
-        H.slider(s, "Marker Opacity", "MarkerAlpha", 0.1, 1, 2)
-        H.toggle(s, "Bullet Tracers", "Bolt")
-        H.slider(s, "Tracer Fade", "TracerFade", 0.1, 3, 2, nil, "s")
-        H.choice(s, "Muzzle Visual", "Muzzle", { "ALWAYS", "PEEK", "OFF" }, "PEEK = only while shooting from an offset origin.")
-        H.slider(s, "Muzzle Opacity", "MuzzleAlpha", 0, 1, 2)
+        s = H.card("SilentAim", "Target Marker")
+        H.toggle(s, "Enabled", "Marker")
+        H.override(s, "Color", "MarkerColor", Color3.fromRGB(255, 70, 70), { switch = "Custom Color", color = true })
+        H.slider(s, "Opacity", "MarkerAlpha", 0.1, 1, 2)
 
-        -- built last: the preview sits at the bottom of the tab, Hit Marker at the bottom of Visuals
+        s = H.card("SilentAim", "Bullet Tracers")
+        H.toggle(s, "Enabled", "Bolt")
+        H.slider(s, "Fade Time", "TracerFade", 0.1, 3, 2, nil, " s")
+
+        s = H.card("SilentAim", "Muzzle Visual")
+        H.toggle(s, "Enabled", "MuzzleVisual")
+        H.choice(s, "Show", "Muzzle", { "Always", "Peek Only" }, nil, nil, {
+            encode = function(label) return label == "Always" and "ALWAYS" or "PEEK" end,
+            decode = function(value) return value == "ALWAYS" and "Always" or "Peek Only" end,
+        })
+        H.slider(s, "Opacity", "MuzzleAlpha", 0, 1, 2)
+
+        -- built last so the card sits below ESP and chams in Visuals
         nx.late[#nx.late + 1] = function()
-            local p = H.card("SilentAim", "Local Preview", "Test scene with every aim visual. Local only.")
-            H.button(p, "Open Preview", function() nx.aim:Lab(true, true) end)
-            H.button(p, "Close Preview", function() nx.aim:Lab(false) end)
-            local speed = p:Slider({ Name = "Preview Speed", Default = 1, Minimum = 0.05, Maximum = 1, Precision = 2,
-                Callback = function(v) if not nx.stopped then nx.aim:LabSpeed(v) end end })
-            speed.IgnoreConfig = true
-            ctx.keybind(p, { Name = "Preview Key", Flag = ctx.flag("nx.aim.key.preview"),
-                Toggle = function() if not nx.stopped then nx.aim:Lab() end end })
-
             local hit = H.card("Visuals", "Hit Marker")
-            H.choice(hit, "Style", "Hit", { "Off", "Shards", "Bolt" }, nil, nil, {
-                encode = string.upper,
-                decode = function(value) return value:sub(1, 1) .. value:sub(2):lower() end,
-            })
+            H.toggle(hit, "Enabled", "HitMarker")
+            H.choice(hit, "Style", "Hit", { "Shards", "Bolt" }, nil, nil, upper)
+            H.color(hit, "Color", "HitColor")
         end
         H.finish()
     end)

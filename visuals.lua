@@ -600,17 +600,23 @@ function M.buildUI(ctx)
         local H = nx.ui(ctx, "vis", function() return nx.vis:Config() end, function(path, value) nx.vis:Set(path, value) end)
         local materials = H.materials()
 
-        local s = H.card("Visuals", "Lighting", "Each override has its own switch; off = the game value.")
-        H.override(s, "Brightness", "Brightness", 3, { switch = "Override Brightness", lo = 0, hi = 10, prec = 2 })
-        H.override(s, "Exposure", "Exposure", 0, { switch = "Override Exposure", lo = -3, hi = 3, prec = 2 })
-        H.override(s, "Ambient", "Ambient", Color3.fromRGB(215, 215, 215), { switch = "Override Ambient", color = true })
-        H.override(s, "Clock Time", "Time", 12, { switch = "Override Time", lo = 0, hi = 24, prec = 1 })
-        H.button(s, "Apply Fullbright", function() nx.vis:Fullbright(true) end)
-        H.button(s, "Release Fullbright", function() nx.vis:Fullbright(false) end)
+        local s = H.card("Visuals", "FOV Changer", "Positive = wider view.")
+        H.override(s, "Offset", "FovOffset", 10, { switch = "Enabled", off = 0, lo = -30, hi = 30 })
 
-        s = H.card("Visuals", "World")
-        H.toggle(s, "Remove Fog", "NoFog")
-        H.slider(s, "FOV Offset", "FovOffset", -30, 30, 0, "Positive = wider.")
+        s = H.card("Misc", "Brightness")
+        H.override(s, "Level", "Brightness", 3, { switch = "Enabled", lo = 0, hi = 10, prec = 2 })
+
+        s = H.card("Misc", "Exposure")
+        H.override(s, "Level", "Exposure", 0, { switch = "Enabled", lo = -3, hi = 3, prec = 2 })
+
+        s = H.card("Misc", "Ambient Light")
+        H.override(s, "Color", "Ambient", Color3.fromRGB(215, 215, 215), { switch = "Enabled", color = true })
+
+        s = H.card("Misc", "Time Changer")
+        H.override(s, "Clock Time", "Time", 12, { switch = "Enabled", lo = 0, hi = 24, prec = 1 })
+
+        s = H.card("Misc", "No Fog")
+        H.toggle(s, "Enabled", "NoFog")
 
         s = H.card("Visuals", "Arms Chams")
         H.toggle(s, "Enabled", "Arms")
