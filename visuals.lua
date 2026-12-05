@@ -600,10 +600,7 @@ function M.buildUI(ctx)
         local H = nx.ui(ctx, "vis", function() return nx.vis:Config() end, function(path, value) nx.vis:Set(path, value) end)
         local materials = H.materials()
 
-        local s = H.card("Visuals", "FOV Changer", "Positive = wider view.")
-        H.override(s, "Offset", "FovOffset", 10, { switch = "Enabled", off = 0, lo = -30, hi = 30 })
-
-        s = H.card("Misc", "Brightness")
+        local s = H.card("Misc", "Brightness")
         H.override(s, "Level", "Brightness", 3, { switch = "Enabled", lo = 0, hi = 10, prec = 2 })
 
         s = H.card("Misc", "Exposure")
@@ -648,6 +645,9 @@ function M.buildUI(ctx)
             H.slider(s, "Gradient Spread", "GradientSpread", 0, 2, 2)
             H.slider(s, "Update Rate", "GradientRate", 5, 60, 0, nil, " Hz")
         end)
+
+        s = H.card("Visuals", "FOV Changer", "Positive = wider view.")
+        H.override(s, "Offset", "FovOffset", 10, { switch = "Enabled", off = 0, lo = -30, hi = 30 })
         H.finish()
     end)
 end

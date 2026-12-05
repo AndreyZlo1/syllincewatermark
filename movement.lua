@@ -390,7 +390,7 @@ local function factory(core, opts)
     local canEquip = inventory._canEquip
     scope:Patch(inventory, "_canEquip", function(self, actor, ...)
         if cfg.Enabled and cfg.FreeGun.On and actor and actor == core.Actors:GetLocal()
-            and actor.Alive and actor.Seat and actor.HeightState == hs.Sitting then
+            and actor.Alive and actor.HeightState == hs.Sitting then
             local seatView = setmetatable({ SeatCanEquip = true }, { __index = actor })
             stats.freeGunChecks += 1
             return canEquip(self, seatView, ...)
@@ -550,10 +550,7 @@ function M.buildUI(ctx)
         s = H.card("Movement", "No Fall", "Experimental, damage prevention is unproven.")
         H.main(s, "NoFall.On")
 
-        s = H.card("Movement", "Equip While Seated")
-        H.main(s, "FreeGun.On")
-
-        s = H.card("Movement", "Third Person", "Works while the game locks first person.")
+        s = H.card("Movement", "Third Person")
         H.main(s, "ThirdPerson.On")
         H.slider(s, "Distance", "ThirdPerson.Distance", 1, 50, 1, nil, " st")
 
@@ -579,6 +576,9 @@ function M.buildUI(ctx)
         H.slider(s, "Speed", "VehicleFly.Speed", 1, 500, 0)
         H.slider(s, "Acceleration", "VehicleFly.Acceleration", 1, 1000, 0)
         H.toggle(s, "Keep Level", "VehicleFly.Stabilize")
+
+        s = H.card("Movement", "Weapons In Vehicles", "Lets you equip weapons while seated in a vehicle.")
+        H.main(s, "FreeGun.On")
         H.finish()
     end)
 end

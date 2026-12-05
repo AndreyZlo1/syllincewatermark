@@ -12,7 +12,13 @@ local function defaults()
         AimingOnly = false,
         OriginMultiPoint = true,
         OriginMax = 12,
-        Ring = true, Marker = true, Bolt = true,
+        Ring = true, Marker = true,
+        Tracers = true,
+        TracerStyle = "RAINBOW",
+        TracerColor = Color3.fromRGB(120, 210, 255),
+        TracerColor2 = Color3.fromRGB(190, 150, 255),
+        TracerWidth = 1,
+        TracerAlpha = 1,
         RingColor = Color3.fromRGB(236, 244, 240),
         MarkerColor = false,
         MarkerAlpha = 1,
@@ -20,7 +26,7 @@ local function defaults()
         MuzzleAlpha = 0.32,
         PeekBudget = 160,
         TracerFade = 0.95,
-        HitMarker = true, Hit = "SHARDS", HitColor = Color3.fromRGB(255, 196, 92),
+        HitMarker = true, Hit = "SHARDS", HitColor = Color3.fromRGB(255, 196, 92), HitAlpha = 1,
         TargetFx = "STRICT", TargetAnim = "SLIDE", PortalSize = 5.5, CubeFront = 0.92, CubeBack = 0.5, CoverCoast = 0.12, Muzzle = "PEEK", MuzzleDim = 0.85,
     }
 end
@@ -107,7 +113,13 @@ local function factory(core, opts)
             if m < 1e-4 then nx[i], ny[i] = 0, 1 else nx[i], ny[i] = -dy / m, dx / m end
         end
     end
-    local function boltStrip(n, w, alpha, now, hue, sat, mix)
+    -- tracers follow the chosen palette; the guide line toward the target is always rainbow
+    local function boltColor(u, now, hue, sat, tracer)
+        if tracer and cfg.TracerStyle == "SOLID" then return cfg.TracerColor end
+        if tracer and cfg.TracerStyle == "GRADIENT" then return cfg.TracerColor:Lerp(cfg.TracerColor2, u) end
+        return irid((u + hue) % 1, now, sat)
+    end
+    local function boltStrip(n, w, alpha, now, hue, sat, mix, tracer)
         local x, y, nx, ny, k, ok = S.x, S.y, S.nx, S.ny, S.k, S.ok
         local lx, ly, rx, ry, was
         for i = 1, n + 1 do
@@ -115,8 +127,8 @@ local function factory(core, opts)
             local half = max(w * (sin(math.pi * u) ^ 1.25) * 0.575 * k[i], 0.12)
             local ax, ay, bx, by = x[i] + nx[i] * half, y[i] + ny[i] * half, x[i] - nx[i] * half, y[i] - ny[i] * half
             if was and ok[i] then
-                local col = irid((u + hue) % 1, now, sat)
-                if mix > 0 then col = col:Lerp(WHITE, mix) end
+                local col = boltColor(u, now, hue, sat, tracer)
+                if mix > 0 then col = col:Lerp(WHITE, tracer and cfg.TracerStyle ~= "RAINBOW" and mix * 0.35 or mix) end
                 quadS(lx, ly, rx, ry, bx, by, ax, ay, col, alpha)
             end
             lx, ly, rx, ry, was = ax, ay, bx, by, ok[i]
@@ -127,7 +139,7 @@ local function factory(core, opts)
         local L = Dv.Magnitude
         if L < 1 then return end
         local live = (1 - fade) ^ 1.3
-        local alpha = live * (fade > 0 and (0.78 + 0.22 * sin(now * 55)) or 1) * (opacity or 1)
+        local alpha = live * (fade > 0 and (0.78 + 0.22 * sin(now * 55)) or 1) * (opacity or cfg.TracerAlpha)
         if alpha <= 0.01 then return end
         local camPos, camLook, camRight = core.View.Basis()
         local side = Dv:Cross(camLook)
@@ -150,11 +162,11 @@ local function factory(core, opts)
             boltPts[i + 1] = A + Dv * u + side * (amp * env * n1) + up2 * (amp * 0.6 * env * n2)
         end
         local guide = opacity ~= nil
-        local w = (guide and 0.018 or 0.045) * k * (1 - 0.5 * fade)
+        local w = (guide and 0.018 or 0.045 * cfg.TracerWidth) * k * (1 - 0.5 * fade)
         local drift = now * 0.05
         boltProject(boltPts, n)
-        if not guide then boltStrip(n, w * 1.8, 0.20 * alpha, now, drift, 0.6, 0.15) end
-        boltStrip(n, w, 0.9 * alpha, now, drift, 0.35, 0.5)
+        if not guide then boltStrip(n, w * 1.8, 0.20 * alpha, now, drift, 0.6, 0.15, true) end
+        boltStrip(n, w, 0.9 * alpha, now, drift, 0.35, 0.5, not guide)
         for j = 0, (guide and -1 or 1) do
             local u0 = (elapsed * 1.6 + j * 0.5) % 1
             local i0, i1 = floor(u0 * n) + 1, floor(min(u0 + 0.06, 1) * n) + 1
@@ -179,7 +191,7 @@ local function factory(core, opts)
                         forkPts[i + 1] = origin + dirf * (fl * u) + jit * sin(math.pi * u)
                     end
                     boltProject(forkPts, 6)
-                    boltStrip(6, w * 0.55, 0.35 * alpha, now, drift + 0.2, 0.7, 0.35)
+                    boltStrip(6, w * 0.55, 0.35 * alpha, now, drift + 0.2, 0.7, 0.35, true)
                 end
             end
         end
@@ -509,7 +521,7 @@ local function factory(core, opts)
                 elseif e >= 0 then
                     local cx, cy, z = project(h.pos)
                     if z > 0.1 then
-                        local a = clamp(e / 0.025, 0, 1) * (1 - clamp((e - 0.3) / 0.45, 0, 1))
+                        local a = clamp(e / 0.025, 0, 1) * (1 - clamp((e - 0.3) / 0.45, 0, 1)) * cfg.HitAlpha
                         HITFX[cfg.Hit](cx, cy, e, clamp(PXK * 0.55 / z, 5, 15) * (h.head and 1.3 or 1), cfg.HitColor, h.head, a, h.seed)
                     end
                 end
@@ -737,30 +749,33 @@ local function factory(core, opts)
         end
         return uid
     end)
-    scope:Patch(class, "Discharge", function(self, ...)
-        if not cfg.Enabled or self ~= core.Inventory:GetFirearm() or (cfg.AimingOnly and not (self._actor and self._actor.ADS)) then
-            return originalDischarge(self, ...)
-        end
+    -- Silent Aim part of a local shot: solves the redirect (sets shotCF) and returns the shot's log entry
+    local function aimedShot(self)
         local cf = originalMuzzle(self)
         local point
-        shotCF = nil
         if cf and math.random() * 100 < cfg.HitChance then shotCF, point = solve(self, cf.Position) end
-        local entry = { t = os.clock(), redirected = false, reason = stats.lastReason, part = selPart and selPart.Name, target = selected, aimed = point, hp0 = selected and selected.Health, muzzle = cf and cf.Position, pellets = {} }
-        if shotCF then
-            stats.redirects += 1
-            entry.redirected = true
-        end
+        local entry = { t = os.clock(), redirected = shotCF ~= nil, reason = stats.lastReason, part = selPart and selPart.Name, target = selected, aimed = point, hp0 = selected and selected.Health, muzzle = cf and cf.Position, pellets = {} }
+        if shotCF then stats.redirects += 1 end
         log[#log + 1] = entry
-
         if #log > 60 then table.remove(log, 1) end
         task.delay(1.5, function()
             if not scope:IsAlive() then return end
             local a = entry.target
             entry.hp1 = a and a.Health
             entry.observedHpDelta = (entry.hp0 and entry.hp1) and entry.hp0 - entry.hp1 or nil
-
         end)
-        activeEntry, inside = entry, true
+        return entry
+    end
+    -- every local shot is tracked (tracers, hit marker); only the redirect needs Silent Aim to be on
+    scope:Patch(class, "Discharge", function(self, ...)
+        if self ~= core.Inventory:GetFirearm() then return originalDischarge(self, ...) end
+        shotCF = nil
+        if cfg.Enabled and not (cfg.AimingOnly and not (self._actor and self._actor.ADS)) then
+            activeEntry = aimedShot(self)
+        else
+            activeEntry = { pellets = {} }
+        end
+        inside = true
         local results = table.pack(pcall(originalDischarge, self, ...))
         inside, shotCF, activeEntry = false, nil, nil
         if not results[1] then error(results[2], 0) end
@@ -1006,7 +1021,7 @@ local function factory(core, opts)
         local localActor = core.Actors:GetLocal()
         local handler = core.Inventory:GetFirearm()
         local active = cfg.Enabled and localActor and core.Actors:IsAlive(localActor) and handler ~= nil
-        if cfg.Bolt then drawRounds(now) end
+        if cfg.Tracers then drawRounds(now) end
         if cfg.HitMarker then drawHits(now) end
         if not active then
             D.hideRing(ring)
@@ -1121,24 +1136,36 @@ function M.buildUI(ctx)
         H.override(s, "Color", "MarkerColor", Color3.fromRGB(255, 70, 70), { switch = "Custom Color", color = true })
         H.slider(s, "Opacity", "MarkerAlpha", 0.1, 1, 2)
 
-        s = H.card("SilentAim", "Bullet Tracers")
-        H.toggle(s, "Enabled", "Bolt")
-        H.slider(s, "Fade Time", "TracerFade", 0.1, 3, 2, nil, " s")
-
         s = H.card("SilentAim", "Muzzle Visual")
         H.toggle(s, "Enabled", "MuzzleVisual")
-        H.choice(s, "Show", "Muzzle", { "Always", "Peek Only" }, nil, nil, {
+        H.choice(s, "Show", "Muzzle", { "Always", "Peek Only" }, "Peek Only: only while shooting from an offset origin.", nil, {
             encode = function(label) return label == "Always" and "ALWAYS" or "PEEK" end,
             decode = function(value) return value == "ALWAYS" and "Always" or "Peek Only" end,
         })
         H.slider(s, "Opacity", "MuzzleAlpha", 0, 1, 2)
 
-        -- built last so the card sits below ESP and chams in Visuals
+        -- built last so the cards sit below ESP and chams in Visuals; both work with Silent Aim off
         nx.late[#nx.late + 1] = function()
+            local t = H.card("Visuals", "Bullet Tracers")
+            H.toggle(t, "Enabled", "Tracers")
+            local color, color2
+            local function palette(style)
+                color:SetVisibility(style ~= "RAINBOW")
+                color2:SetVisibility(style == "GRADIENT")
+            end
+            H.choice(t, "Style", "TracerStyle", { "Rainbow", "Solid", "Gradient" }, nil, palette, upper)
+            color = H.color(t, "Color", "TracerColor")
+            color2 = H.color(t, "Second Color", "TracerColor2")
+            palette(nx.aim:Config().TracerStyle)
+            H.slider(t, "Thickness", "TracerWidth", 0.25, 3, 2, nil, "x")
+            H.slider(t, "Opacity", "TracerAlpha", 0.1, 1, 2)
+            H.slider(t, "Fade Time", "TracerFade", 0.1, 3, 2, nil, " s")
+
             local hit = H.card("Visuals", "Hit Marker")
             H.toggle(hit, "Enabled", "HitMarker")
             H.choice(hit, "Style", "Hit", { "Shards", "Bolt" }, nil, nil, upper)
             H.color(hit, "Color", "HitColor")
+            H.slider(hit, "Opacity", "HitAlpha", 0.1, 1, 2)
         end
         H.finish()
     end)

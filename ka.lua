@@ -345,9 +345,19 @@ local function killAuraDefaults()
         Players = true,
         Npcs = true,
         Zombies = true,
-        Priority = { player = 1, npc = 2, zombie = 3 },
+        IgnoreDowned = false,
+        Order = "PLAYERS",
+        AssistFov = 360,
     }
 end
+
+-- AUTO attacks the first class of this list that has a target in reach, nearest first inside the class
+local ORDERS = {
+    NEAREST = { player = 1, npc = 1, zombie = 1 },
+    PLAYERS = { player = 1, npc = 2, zombie = 3 },
+    NPCS = { npc = 1, player = 2, zombie = 3 },
+    ZOMBIES = { zombie = 1, player = 2, npc = 3 },
+}
 
 local function killAura(core, opts)
     opts = opts or {}
@@ -355,6 +365,7 @@ local function killAura(core, opts)
     for k, v in opts.Config or {} do cfg[k] = v end
     assert(cfg.Mode == "ASSIST" or cfg.Mode == "AUTO", "invalid Mode")
     assert(cfg.HitMode == "DIRECT" or cfg.HitMode == "Predicate", "invalid HitMode")
+    assert(ORDERS[cfg.Order], "invalid Order")
     assert(type(cfg.SwingSpeed) == "number" and cfg.SwingSpeed > 0, "SwingSpeed must be > 0")
     assert(type(cfg.Tolerance) == "number" and cfg.Tolerance >= 0, "Tolerance must be >= 0")
     assert(type(cfg.PredictSeconds) == "number" and cfg.PredictSeconds >= 0, "PredictSeconds must be >= 0")
@@ -521,19 +532,23 @@ local function killAura(core, opts)
         local from = origin(me)
         local look = ws.CurrentCamera.CFrame.LookVector
         local candidates = {}
-        local priority = cfg.Priority
+        local priority = ORDERS[cfg.Order]
+        local cone = math.cos(math.rad(cfg.AssistFov * 0.5)) - 1e-6
         for _, actor in core.Actors:GetAll() do
             local kind = actor ~= me and actor.UseClient and allowedKind(actor)
-            if kind and core.Actors:IsTarget(actor) and core.Actors:IsShootable(actor) then
+            if kind and core.Actors:IsTarget(actor) and core.Actors:IsShootable(actor) and not (cfg.IgnoreDowned and actor.Downed) then
                 local root = actor.Parts and actor.Parts.UpperTorso
                 local shift = visualOnly and Vector3.zero or prediction(actor)
                 if root and shift then
                     local delta = root.Position + shift - from
                     local dist = delta.Magnitude
                     if dist > 0.001 and dist <= length then
-                        candidates[#candidates + 1] = { actor = actor, shift = shift,
-                            rank = byAngle and 0 or (priority[kind] or 9),
-                            score = byAngle and -delta.Unit:Dot(look) or dist }
+                        local facing = delta.Unit:Dot(look)
+                        if not byAngle or facing >= cone then
+                            candidates[#candidates + 1] = { actor = actor, shift = shift,
+                                rank = byAngle and 0 or priority[kind],
+                                score = byAngle and -facing or dist }
+                        end
                     end
                 end
             end
@@ -774,34 +789,47 @@ function M.buildUI(ctx)
         local MODES = { { "ASSIST", "Assist" }, { "AUTO", "Auto" } }
         local HIT_MODES = { { "DIRECT", "Direct" }, { "Predicate", "Predicted" } }
         local PARTS = { { false, "Auto" }, { "Head", "Head" }, { "UpperTorso", "Chest" }, { "LowerTorso", "Waist" } }
+        local ORDER_LABELS = { { "PLAYERS", "Players First" }, { "NPCS", "NPCs First" }, { "ZOMBIES", "Zombies First" }, { "NEAREST", "Nearest" } }
         local LOOKS = { { "ORBIT", "Orbit" }, { "ORBITFLOW", "Orbit Flow" }, { "ORBIT2", "Orbit 2" }, { "HELIX2", "Helix" } }
 
-        local s = H.card("Main", "Kill Aura")
+        local s = H.card("KillAura", "Kill Aura")
         H.main(s, "Enabled")
         H.choice(s, "Mode", "Mode", labels(MODES), "Assist hits on your own swings. Auto swings by itself.", nil, labelled(MODES))
+
+        H.head(s, "Targets")
         H.toggle(s, "Players", "Players")
         H.toggle(s, "NPCs", "Npcs")
         H.toggle(s, "Zombies", "Zombies")
+        H.toggle(s, "Ignore Downed", "IgnoreDowned")
+        H.choice(s, "Priority", "Order", labels(ORDER_LABELS), "Auto mode only.", nil, labelled(ORDER_LABELS))
+        H.slider(s, "Assist FOV", "AssistFov", 10, 360, 0, "Assist mode only.", "°")
+
+        H.head(s, "Hit")
         H.choice(s, "Hit Part", "ForcePart", labels(PARTS), nil, nil, labelled(PARTS))
         H.choice(s, "Hit Position", "HitMode", labels(HIT_MODES), "Predicted leads a moving target.", nil, labelled(HIT_MODES))
         H.slider(s, "Prediction Lead", "PredictSeconds", 0, 0.5, 2, nil, " s")
-        H.toggle(s, "Attack While Sprinting", "ForceSprint")
-        H.toggle(s, "Require Line of Sight", "NeedLine")
-        H.toggle(s, "Ignore Walls", "Wallbang")
 
-        s = H.card("Main", "Melee Aim", "Your swing hits the target in reach, wherever you look.")
+        H.head(s, "Checks")
+        H.toggle(s, "Through Walls", "Wallbang")
+        H.toggle(s, "Wall Check", "NeedLine", "Skips targets behind walls. Needs Through Walls off.")
+        H.toggle(s, "Attack While Sprinting", "ForceSprint")
+        H.advanced(s, "ka", function()
+            H.slider(s, "Scan Interval", "Tick", 0.02, 0.3, 2, "Auto mode only.", " s")
+        end)
+
+        s = H.card("KillAura", "Melee Aim", "Your swing hits the target in reach, wherever you look.")
         H.toggle(s, "Enabled", "Steer")
 
-        s = H.card("Main", "Instant Hit", "Registers the hit right after the swing instead of waiting for the blade to connect.")
+        s = H.card("KillAura", "Instant Hit", "Registers the hit right after the swing instead of waiting for the blade to connect.")
         H.toggle(s, "Enabled", "Force")
 
-        s = H.card("Main", "Melee Mods")
+        s = H.card("KillAura", "Melee Mods")
         H.toggle(s, "Enabled", "MeleeMods")
         H.slider(s, "Swing Speed", "SwingSpeed", 0.5, 5, 2, nil, "x")
         H.slider(s, "Extra Reach", "Tolerance", 0, 15, 1, nil, " st")
 
         local V = nx.ui(ctx, "kavis", function() return nx.kaVis end)
-        s = V.card("Main", "Target Visual")
+        s = V.card("KillAura", "Target Visual")
         V.toggle(s, "Enabled", "Enabled", nil, function(on) nx.ka.Focus = on end)
         V.choice(s, "Style", "Style", labels(LOOKS), nil, nil, labelled(LOOKS))
         V.slider(s, "Size", "Size", 0.25, 3, 2)

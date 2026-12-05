@@ -1562,8 +1562,10 @@ do
         end
 
         function H.card(tab, title, text)
+            local page = ctx.tabs[tab]
+            assert(page, "the loader has no '" .. tab .. "' tab: use the BRM5 Tabs list from the current loaderv10main.lua")
             nx.sides[tab] = not nx.sides[tab]
-            local s = ctx.tabs[tab]:Section({ Side = nx.sides[tab] and "Left" or "Right" })
+            local s = page:Section({ Side = nx.sides[tab] and "Left" or "Right" })
             titles[s] = title
             s:Header({ Name = title })
             hint(s, text)
