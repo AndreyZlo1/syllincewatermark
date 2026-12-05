@@ -766,6 +766,12 @@ local function factory(core, opts)
         end)
         return entry
     end
+    -- the shot state is cleared even when the game's Discharge errors, then the error is rethrown
+    local function endShot(ok, ...)
+        inside, shotCF, activeEntry = false, nil, nil
+        if not ok then error((...), 0) end
+        return ...
+    end
     -- every local shot is tracked (tracers, hit marker); only the redirect needs Silent Aim to be on
     scope:Patch(class, "Discharge", function(self, ...)
         if self ~= core.Inventory:GetFirearm() then return originalDischarge(self, ...) end
@@ -776,10 +782,7 @@ local function factory(core, opts)
             activeEntry = { pellets = {} }
         end
         inside = true
-        local results = table.pack(pcall(originalDischarge, self, ...))
-        inside, shotCF, activeEntry = false, nil, nil
-        if not results[1] then error(results[2], 0) end
-        return table.unpack(results, 2, results.n)
+        return endShot(pcall(originalDischarge, self, ...))
     end)
     core.Net:ObserveLocalBullet(scope, function(uid, _, position, part)
         local now = clock()
@@ -1085,7 +1088,7 @@ local function factory(core, opts)
     return api
 end
 
--- Gun Mods: client-side firearm tweaks (recoil, spread, sway, fire rate, ADS speed, fire mode).
+-- Gun Mods: client-side firearm tweaks (recoil, spread, sway, fire rate, equip delay, ADS speed, fire mode).
 -- Percent settings are the share of the original value that is kept: 0 = removed, 100 = vanilla.
 local gun = (function()
     local SEMI, FULL, BURST = 1, 2, 3
@@ -1096,6 +1099,7 @@ local gun = (function()
             Spread = { On = false, Amount = 0 },
             Sway = { On = false, Amount = 0 },
             RapidFire = { On = false, Rate = 2 },
+            NoEquipDelay = { On = false },
             QuickAds = { On = false, Speed = 3 },
             FullAuto = { On = false },
         }
@@ -1112,6 +1116,7 @@ local gun = (function()
         local Vector2 = runtime.Vector2 or Vector2
         local identity = (runtime.CFrame or CFrame).identity
         local RunService = runtime.RunService or game:GetService("RunService")
+        local clock = runtime.Clock or os.clock
         local scope = core:NewScope("gun")
         local recoiler = core.Modules:Need("Recoiler")
         local firearm = core.Modules:Need("FirearmInventory")
@@ -1126,33 +1131,24 @@ local gun = (function()
             return impulse(self, drag, kick * vertical, Vector2.new(push.X * horizontal, push.Y * vertical))
         end)
 
-        -- Spread: the game reads caliber.Spread for every pellet inside Discharge. The weapon's caliber table is shared
-        -- config, so a scaling view is swapped in for the duration of the call instead of editing it.
-        local views = setmetatable({}, { __mode = "k" })
+        -- Spread and fire rate live in the trigger handler: it reads Tune.RPM once when the trigger is pulled and runs
+        -- the whole burst or hold inside that call, and every pellet inside it reads caliber.Spread. Both tables are
+        -- shared weapon config, so scaling views are installed for the length of the call instead of editing them.
+        -- (The trigger is patched instead of Discharge, which Silent Aim owns.)
+        local isView = setmetatable({}, { __mode = "k" })
+        local spreadViews, rateViews = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
         local function spreadView(caliber)
-            local view = views[caliber]
+            local view = spreadViews[caliber]
             if not view then
                 view = setmetatable({}, { __index = function(_, key)
                     if key == "Spread" then return caliber.Spread * cfg.Spread.Amount / 100 end
                     return caliber[key]
                 end })
-                views[caliber] = view
+                spreadViews[caliber] = view
+                isView[view] = true
             end
             return view
         end
-        local discharge
-        discharge = scope:Patch(firearm, "Discharge", function(self, ...)
-            if not cfg.Spread.On then return discharge(self, ...) end
-            local caliber = self._caliber
-            self._caliber = spreadView(caliber)
-            local result = discharge(self, ...)
-            self._caliber = caliber
-            return result
-        end)
-
-        -- Fire rate: the trigger handler reads Tune.RPM once when the trigger is pulled and then runs the whole
-        -- burst or hold inside that call, so a firearm view with a scaled RPM is installed for the length of the call.
-        local rateViews, isRateView = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
         local function rateView(base)
             local view = rateViews[base]
             if not view then
@@ -1166,17 +1162,29 @@ local gun = (function()
                     return base[key]
                 end })
                 rateViews[base] = view
-                isRateView[view] = true
+                isView[view] = true
             end
             return view
         end
         local trigger
         trigger = scope:Patch(firearm, "_discharge", function(self, pulled)
-            local base = self._firearm
-            if not (cfg.RapidFire.On and pulled) or isRateView[base] then return trigger(self, pulled) end
-            self._firearm = rateView(base)
+            local base, caliber = self._firearm, self._caliber
+            local rapid = pulled and cfg.RapidFire.On and not isView[base]
+            local spread = pulled and cfg.Spread.On and not isView[caliber]
+            if not (rapid or spread) then return trigger(self, pulled) end
+            if rapid then self._firearm = rateView(base) end
+            if spread then self._caliber = spreadView(caliber) end
             local result = trigger(self, pulled)
-            self._firearm = base
+            if rapid then self._firearm = base end
+            if spread then self._caliber = caliber end
+            return result
+        end)
+
+        -- Equip delay: Equip blocks the first shot for Tune.Equip_Delay (1 s by default) through the weapon's _next
+        local equip
+        equip = scope:Patch(firearm, "Equip", function(self)
+            local result = equip(self)
+            if cfg.NoEquipDelay.On then self._next = clock() end
             return result
         end)
 
@@ -1200,11 +1208,11 @@ local gun = (function()
         -- viewmodel reads from it, so a stand-in that blends that rotation with identity keeps the game code untouched.
         local original = setmetatable({}, { __mode = "k" })
         local function swayStandIn(spring)
+            local position = { ToCFrame = function() return identity:Lerp(spring.Position:ToCFrame(), cfg.Sway.Amount / 100) end }
             return setmetatable({}, {
                 __index = function(_, key)
-                    if key ~= "Position" then return spring[key] end
-                    local position = spring.Position
-                    return { ToCFrame = function() return identity:Lerp(position:ToCFrame(), cfg.Sway.Amount / 100) end }
+                    if key == "Position" then return position end
+                    return spring[key]
                 end,
                 __newindex = function(_, key, value) spring[key] = value end,
             })
@@ -1305,7 +1313,7 @@ function M.buildUI(ctx)
 
         local G = nx.ui(ctx, "gun", function() return nx.gun:Config() end)
 
-        s = G.card("GunMods", "Accuracy")
+        s = G.card("GunMods", false)
         G.head(s, "No Recoil", true)
         G.main(s, "Recoil.On")
         G.slider(s, "Vertical Recoil", "Recoil.Vertical", 0, 100, 0, "Share of the original recoil that is kept.", "%")
@@ -1317,7 +1325,7 @@ function M.buildUI(ctx)
         G.main(s, "Sway.On")
         G.slider(s, "Sway", "Sway.Amount", 0, 100, 0, "How much the weapon lags behind your aim.", "%")
 
-        s = G.card("GunMods", "Handling")
+        s = G.card("GunMods", false)
         G.head(s, "Rapid Fire", true)
         G.main(s, "RapidFire.On")
         G.slider(s, "Fire Rate", "RapidFire.Rate", 1, 6, 1, "Multiplies the weapon RPM. Server acceptance is unproven.", "x")
@@ -1327,6 +1335,9 @@ function M.buildUI(ctx)
         G.head(s, "Full Auto")
         G.toggle(s, "Enabled", "FullAuto.On", "Semi and burst weapons fire automatically. Server acceptance is unproven.")
         G.key(s, "FullAuto.On")
+        G.head(s, "No Equip Delay")
+        G.toggle(s, "Enabled", "NoEquipDelay.On", "Shoot right after drawing a weapon. Server acceptance is unproven.")
+        G.key(s, "NoEquipDelay.On")
         G.finish()
 
         -- built last so the cards sit below ESP and chams in Visuals; both work with Silent Aim off

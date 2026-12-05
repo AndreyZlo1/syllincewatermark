@@ -1494,6 +1494,7 @@ local heal = (function()
     local RISE_IDLE = 1
     local SCAN = 0.25
     local NOTICE = 30
+    local RETRY = 1
     local VITAMINS_MISSING = 50
 
     local function defaults()
@@ -1605,6 +1606,7 @@ local heal = (function()
             count()
             local item = choose(have, 100 - hp, lastItem == "Dressing" and now - lastUse < CHAIN, cfg.Vitamins)
             if not item then
+                readyAt = now + RETRY
                 if now - noticeAt >= NOTICE then
                     noticeAt = now
                     api.Notify("No medical items left")
@@ -1712,13 +1714,14 @@ do
             if text then H.note(s, text) end
         end
 
+        -- title = false: a bundle of several features, the first H.head is the card's only header
         function H.card(tab, title, text)
             local page = ctx.tabs[tab]
             assert(page, "the loader has no '" .. tab .. "' tab: use the BRM5 Tabs list from the current loaderv10main.lua")
             nx.sides[tab] = not nx.sides[tab]
             local s = page:Section({ Side = nx.sides[tab] and "Left" or "Right" })
-            titles[s] = title
-            s:Header({ Name = title })
+            titles[s] = title or nil
+            if title then s:Header({ Name = title }) end
             hint(s, text)
             return s
         end

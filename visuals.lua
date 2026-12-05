@@ -602,12 +602,11 @@ function M.buildUI(ctx)
 
         -- Misc: World (left) and Lighting (right); Auto Lockpick from library.lua lands under World
         local s = H.card("Misc", "World")
-        H.head(s, "Time of Day", true)
         H.override(s, "Clock Time", "Time", 12, { switch = "Enabled", lo = 0, hi = 24, prec = 1 }, "Locks the time of day to this hour.")
         H.head(s, "Fog")
         H.toggle(s, "Remove Fog", "NoFog", "Clears fog and haze at any distance.")
 
-        s = H.card("Misc", "Lighting")
+        s = H.card("Misc", false)
         H.head(s, "Brightness", true)
         H.override(s, "Level", "Brightness", 3, { switch = "Enabled", lo = 0, hi = 10, prec = 2 }, "Raises the overall picture brightness.")
         H.head(s, "Exposure")
@@ -637,7 +636,6 @@ function M.buildUI(ctx)
         H.toggle(s, "Gradient", "BodyGradient")
 
         s = H.card("Visuals", "Chams Settings")
-        H.head(s, "Textures", true)
         H.toggle(s, "Strip Clothing Textures", "StripTextures", "Needed for Color and Material to show on arms and body.")
 
         H.head(s, "Gradient")
