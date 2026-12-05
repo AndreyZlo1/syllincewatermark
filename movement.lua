@@ -20,13 +20,13 @@ local function defaults()
         FreeGun = { On = false },
         Binds = {
             On = true, Hud = true, X = 18, Y = 180,
-            Speed = "F1", Fly = "F2", NoClip = "F3", Strafer = "F4",
-            ThirdPerson = "F5", SpinBot = "F6", VehicleSpeed = "F7", VehicleFly = "Insert",
-            NoFall = "F10", FreeGun = "Ctrl+F10",
-            AutoSprint = "Ctrl+F1", Jump = "Ctrl+F2", InfiniteJump = "Ctrl+F3",
-            BunnyHop = "Ctrl+F4", AntiVoid = "Ctrl+F5",
-            LeanLock = "Ctrl+F6", LeanSprint = "Ctrl+F7",
-            Master = "Home", AllOff = "End",
+            Speed = "", Fly = "", NoClip = "", Strafer = "",
+            ThirdPerson = "", SpinBot = "", VehicleSpeed = "", VehicleFly = "",
+            NoFall = "", FreeGun = "",
+            AutoSprint = "", Jump = "", InfiniteJump = "",
+            BunnyHop = "", AntiVoid = "",
+            LeanLock = "", LeanSprint = "",
+            Master = "", AllOff = "",
         },
     }
 end
@@ -533,55 +533,56 @@ function M.buildUI(ctx)
     local nx = getgenv().__nxLoader
     nx.whenReady(function()
         local H = nx.ui(ctx, "mov", function() return nx.mov end)
-        -- one card per feature: Enabled + Toggle key + its settings
-        local function feature(title, text, name, build)
-            local s = H.card("Movement", title, text)
-            H.main(s, name .. ".On", name)
-            if build then build(s) end
-        end
+        local s = H.card("Movement", "Speed")
+        H.main(s, "Speed.On")
+        H.slider(s, "Multiplier", "Speed.Multiplier", 0.1, 20, 2, nil, "x")
 
-        feature("Speed", nil, "Speed", function(s)
-            H.slider(s, "Multiplier", "Speed.Multiplier", 0.1, 20, 2, nil, "x")
-        end)
-        feature("Fly", "Space goes up, the game's Sprint key goes down.", "Fly", function(s)
-            H.slider(s, "Speed", "Fly.Speed", 1, 500, 0)
-        end)
-        feature("No Clip", nil, "NoClip", function(s)
-            H.toggle(s, "Keep Floor", "NoClip.Floor", "Keeps real ground under your feet. Off = you fall through it.")
-        end)
-        feature("Auto Sprint", nil, "AutoSprint")
-        feature("Jump Boost", nil, "Jump", function(s)
-            H.slider(s, "Jump Velocity", "Jump.Velocity", 1, 200, 0)
-        end)
-        feature("Infinite Jump", nil, "InfiniteJump")
-        feature("Bunny Hop", nil, "BunnyHop")
-        feature("Strafer", "Instant direction changes on the ground and in the air, without input smoothing.", "Strafer")
-        feature("Anti Void", nil, "AntiVoid", function(s)
-            H.slider(s, "Minimum World Y", "AntiVoid.MinY", -1000, 0, 0)
-        end)
-        feature("No Fall", "Experimental: swaps the fall state in outgoing movement packets. Not proven to prevent damage.", "NoFall")
-        feature("Free Gun", "Lets you equip weapons while seated. Client check only; server permission is unproven.", "FreeGun")
-        feature("Third Person", nil, "ThirdPerson", function(s)
-            H.slider(s, "Distance", "ThirdPerson.Distance", 1, 50, 1)
-        end)
-        feature("Spin Bot", "Rotates your character while the camera stays still.", "SpinBot", function(s)
-            H.slider(s, "Rotations / Second", "SpinBot.RPS", -30, 30, 1)
-        end)
-        feature("Lean Lock", nil, "LeanLock", function(s)
-            H.slider(s, "Lean", "LeanLock.Value", -1, 1, 2, "-1 = full left, 1 = full right.")
-        end)
-        feature("Lean Sprint", nil, "LeanSprint", function(s)
-            H.slider(s, "Roll", "LeanSprint.Degrees", -30, 30, 1, nil, "°")
-        end)
-        feature("Vehicle Speed", "Ground vehicles and boats only; helicopters are not affected.", "VehicleSpeed", function(s)
-            H.slider(s, "Speed", "VehicleSpeed.Speed", 1, 500, 0)
-            H.slider(s, "Acceleration", "VehicleSpeed.Acceleration", 1, 1000, 0)
-        end)
-        feature("Vehicle Fly", "Space goes up, Ctrl goes down.", "VehicleFly", function(s)
-            H.slider(s, "Speed", "VehicleFly.Speed", 1, 500, 0)
-            H.slider(s, "Acceleration", "VehicleFly.Acceleration", 1, 1000, 0)
-            H.toggle(s, "Stabilize", "VehicleFly.Stabilize")
-        end)
+        s = H.card("Movement", "Fly", "Space goes up, the Sprint key goes down.")
+        H.main(s, "Fly.On")
+        H.slider(s, "Speed", "Fly.Speed", 1, 500, 0)
+
+        s = H.card("Movement", "No Clip")
+        H.main(s, "NoClip.On")
+        H.toggle(s, "Keep Floor", "NoClip.Floor", "Off = you fall through the ground.")
+
+        s = H.card("Movement", "Jump")
+        H.toggle(s, "Jump Boost", "Jump.On")
+        H.slider(s, "Jump Velocity", "Jump.Velocity", 1, 200, 0)
+        H.toggle(s, "Infinite Jump", "InfiniteJump.On")
+        H.toggle(s, "Bunny Hop", "BunnyHop.On")
+
+        s = H.card("Movement", "Assists")
+        H.toggle(s, "Auto Sprint", "AutoSprint.On")
+        H.toggle(s, "Strafer", "Strafer.On", "Instant direction changes, no input smoothing.")
+        H.toggle(s, "Anti Void", "AntiVoid.On")
+        H.slider(s, "Anti Void Height", "AntiVoid.MinY", -1000, 0, 0, "You are returned to safe ground below this height.", " st")
+        H.toggle(s, "No Fall", "NoFall.On", "Experimental, damage prevention is unproven.")
+        H.toggle(s, "Free Gun", "FreeGun.On", "Equip weapons while seated.")
+
+        s = H.card("Movement", "Third Person")
+        H.main(s, "ThirdPerson.On")
+        H.slider(s, "Distance", "ThirdPerson.Distance", 1, 50, 1, nil, " st")
+
+        s = H.card("Movement", "Spin Bot", "Rotates your character, the camera stays still.")
+        H.main(s, "SpinBot.On")
+        H.slider(s, "Speed", "SpinBot.RPS", -30, 30, 1, nil, " rps")
+
+        s = H.card("Movement", "Lean")
+        H.toggle(s, "Lean Lock", "LeanLock.On")
+        H.slider(s, "Lean", "LeanLock.Value", -1, 1, 2, "-1 = full left, 1 = full right.")
+        H.toggle(s, "Lean Sprint", "LeanSprint.On")
+        H.slider(s, "Sprint Roll", "LeanSprint.Degrees", -30, 30, 1, nil, "°")
+
+        s = H.card("Movement", "Vehicle Speed", "Ground vehicles and boats, not helicopters.")
+        H.main(s, "VehicleSpeed.On")
+        H.slider(s, "Speed", "VehicleSpeed.Speed", 1, 500, 0)
+        H.slider(s, "Acceleration", "VehicleSpeed.Acceleration", 1, 1000, 0)
+
+        s = H.card("Movement", "Vehicle Fly", "Space goes up, Ctrl goes down.")
+        H.main(s, "VehicleFly.On")
+        H.slider(s, "Speed", "VehicleFly.Speed", 1, 500, 0)
+        H.slider(s, "Acceleration", "VehicleFly.Acceleration", 1, 1000, 0)
+        H.toggle(s, "Keep Level", "VehicleFly.Stabilize")
         H.finish()
     end)
 end

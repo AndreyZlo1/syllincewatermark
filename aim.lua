@@ -7,6 +7,9 @@ local function defaults()
         OriginMultiPoint = true,
         OriginMax = 12,
         Ring = true, Marker = true, Bolt = true,
+        RingColor = Color3.fromRGB(236, 244, 240),
+        MarkerColor = false,
+        MarkerAlpha = 1,
         MuzzleAlpha = 0.32,
         PeekBudget = 160,
         TracerFade = 0.95,
@@ -333,6 +336,7 @@ local function factory(core, opts)
         local R = radius * PXK / sz
         local blk = floor(t * 30)
         local _, _, _, al0, g0 = anim(animKind, p, appearing, 0, t)
+        al0 *= cfg.MarkerAlpha
         local hw = clamp(R * 0.12, 2, 4.2)
         local NS = kind == "DASH" and 5 or 4
         local fcs = NS == 5 and frameCorners or frameCorners4
@@ -343,7 +347,7 @@ local function factory(core, opts)
                 local dqx, dqy = cos(math.pi / 4 + q * math.pi / 2), sin(math.pi / 4 + q * math.pi / 2)
                 local lag = (appearing and 1 or -1) * (spinAdd >= 0 and 1 or -1)
                 for gi = 0, (trail > 0.05 and 3 or 0) do
-                    local ga = gi == 0 and alpha or alpha * 0.45 / gi
+                    local ga = (gi == 0 and alpha or alpha * 0.45 / gi) * cfg.MarkerAlpha
                     local spin = t * 2.6 + spinAdd + lag * gi * 0.13 * trail
                     local cs, sn = cos(spin), sin(spin)
                     local visible = true
@@ -385,7 +389,7 @@ local function factory(core, opts)
                                     flat(CHX[i], CHY[i], CHX[i + 1], CHY[i + 1], irid((q * 4 + (i - 1) * 4 / (n - 1) - 0.5) / 16, t):Lerp(tint, 0.25), 2.2, ga)
                                 end
                             elseif kind == "STRICT" then
-                                local scol = irid((q * 4 + 2) / 16, t, 0.4, 1):Lerp(tint, 0.35)
+                                local scol = cfg.MarkerColor or irid((q * 4 + 2) / 16, t, 0.4, 1):Lerp(tint, 0.35)
                                 ribbon(n, hw * 1.75, INK, ga * 0.85, prof)
                                 ribbon(n, hw * 1.2, scol:Lerp(WHITE, 0.55), ga * 0.6, prof)
                                 ribbon(n, hw * 0.95, scol, ga, prof)
@@ -1232,7 +1236,7 @@ local function factory(core, opts)
             combat:Refresh()
             measuredScan(cf.Position, now, vp, radius)
         end
-        if cfg.Ring then D.ring(ring, vp.X * 0.5, vp.Y * 0.5, radius, PAPER, 1, 0.65) else D.hideRing(ring) end
+        if cfg.Ring then D.ring(ring, vp.X * 0.5, vp.Y * 0.5, radius, cfg.RingColor, 1, 0.65) else D.hideRing(ring) end
         drawMarker(now, cf)
     end
     scope:Defer(function() destroyLab() D.removeAll() end)
@@ -1315,54 +1319,39 @@ function M.buildUI(ctx)
         local s = H.card("SilentAim", "Silent Aim")
         H.main(s, "Enabled")
         H.slider(s, "FOV", "Fov", 1, 180, 0, nil, "°")
-        H.slider(s, "Max Distance", "Distance", 50, 3000, 0)
-        H.advanced(s, "silent", function()
-            H.slider(s, "Body Multipoint Rays", "ResolveBudget", 8, 256, 0)
-        end)
+        H.slider(s, "Max Distance", "Distance", 50, 3000, 0, nil, " st")
+        H.toggle(s, "FOV Circle", "Ring")
+        H.color(s, "Circle Color", "RingColor")
 
-        s = H.card("SilentAim", "Origin Multipoint", "Moves the shot origin around cover so a hidden target can still be hit. Client route only: server acceptance is unproven.")
-        H.main(s, "OriginMultiPoint")
-        H.slider(s, "Max Offset", "OriginMax", 1, 30, 1)
-        H.advanced(s, "origin", function()
-            H.slider(s, "Rays Per Scan", "PeekBudget", 16, 400, 0)
-            H.slider(s, "Retry Cooldown", "CoverCoast", 0, 1, 2, "Wait after a failed search before searching again. 0 = always search.", "s")
-        end)
+        s = H.card("SilentAim", "Origin Multipoint", "Shoots from around cover. Server acceptance is unproven.")
+        H.toggle(s, "Enabled", "OriginMultiPoint")
+        H.slider(s, "Max Offset", "OriginMax", 1, 30, 1, nil, " st")
 
-        s = H.card("SilentAim", "FOV Circle")
-        H.main(s, "Ring")
+        s = H.card("SilentAim", "Aim Visuals")
+        H.toggle(s, "Target Marker", "Marker")
+        H.override(s, "Marker Color", "MarkerColor", Color3.fromRGB(255, 70, 70), { switch = "Custom Marker Color", color = true })
+        H.slider(s, "Marker Opacity", "MarkerAlpha", 0.1, 1, 2)
+        H.toggle(s, "Bullet Tracers", "Bolt")
+        H.slider(s, "Tracer Fade", "TracerFade", 0.1, 3, 2, nil, "s")
+        H.choice(s, "Muzzle Visual", "Muzzle", { "ALWAYS", "PEEK", "OFF" }, "PEEK = only while shooting from an offset origin.")
+        H.slider(s, "Muzzle Opacity", "MuzzleAlpha", 0, 1, 2)
 
-        s = H.card("SilentAim", "Target Marker")
-        H.main(s, "Marker")
-        H.choice(s, "Frame Style", "TargetFx", { "STRICT", "BASE", "GLOW", "TAPER", "DASH" })
-        H.choice(s, "Animation", "TargetAnim", { "SLIDE", "DRAW", "GLITCH" })
-
-        s = H.card("SilentAim", "Bullet Tracers")
-        H.main(s, "Bolt")
-        H.slider(s, "Fade Time", "TracerFade", 0.1, 3, 2, nil, "s")
-
-        s = H.card("SilentAim", "Hit Markers", "Shown for hits the client saw land, not a damage confirmation.")
-        H.choice(s, "Style", "Hit", { "CROSS", "SHARDS", "BOLT", "SPLINTER", "OFF" })
-
-        s = H.card("SilentAim", "Muzzle Visual")
-        H.choice(s, "Mode", "Muzzle", { "ALWAYS", "PEEK", "OFF" }, "PEEK = only while an offset origin is used.")
-        H.slider(s, "Opacity", "MuzzleAlpha", 0, 1, 2)
-        H.advanced(s, "muzzle", function()
-            H.slider(s, "Lens Brightness", "MuzzleDim", 0, 1, 2)
-            H.slider(s, "Portal Size", "PortalSize", 1, 20, 1)
-            H.slider(s, "Front Edge Brightness", "CubeFront", 0, 2, 2)
-            H.slider(s, "Back Edge Brightness", "CubeBack", 0, 2, 2)
-        end)
-
-        -- built last so the preview sits at the bottom of the tab
+        -- built last: the preview sits at the bottom of the tab, Hit Marker at the bottom of Visuals
         nx.late[#nx.late + 1] = function()
-            local p = H.card("SilentAim", "Local Preview", "Shows the Silent Aim visuals on a test scene. Local only, nothing is sent.")
+            local p = H.card("SilentAim", "Local Preview", "Test scene with every aim visual. Local only.")
             H.button(p, "Open Preview", function() nx.aim:Lab(true, true) end)
             H.button(p, "Close Preview", function() nx.aim:Lab(false) end)
             local speed = p:Slider({ Name = "Preview Speed", Default = 1, Minimum = 0.05, Maximum = 1, Precision = 2,
                 Callback = function(v) if not nx.stopped then nx.aim:LabSpeed(v) end end })
             speed.IgnoreConfig = true
-            ctx.keybind(p, { Name = "Preview Key", Flag = ctx.flag("nx.aim.key.preview"), Default = Enum.KeyCode.L,
+            ctx.keybind(p, { Name = "Preview Key", Flag = ctx.flag("nx.aim.key.preview"),
                 Toggle = function() if not nx.stopped then nx.aim:Lab() end end })
+
+            local hit = H.card("Visuals", "Hit Marker")
+            H.choice(hit, "Style", "Hit", { "Off", "Shards", "Bolt" }, nil, nil, {
+                encode = string.upper,
+                decode = function(value) return value:sub(1, 1) .. value:sub(2):lower() end,
+            })
         end
         H.finish()
     end)

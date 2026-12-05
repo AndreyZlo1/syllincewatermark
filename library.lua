@@ -1527,16 +1527,12 @@ do
     -- Card helpers for every module's buildUI. Paths are dotted ("Skeleton.On") into the live config table that
     -- getCfg() returns; setter(path, value), when given, replaces direct writes for features with their own API.
     function nx.ui(ctx, tag, getCfg, setter)
-        local UIS = game:GetService("UserInputService")
         local RunService = game:GetService("RunService")
         local RESERVED = { RightShift = true, RightControl = true }
-        local keyCodes = {}
-        for _, key in Enum.KeyCode:GetEnumItems() do keyCodes[key.Name] = key end
 
         local H = { ready = false }
         local titles = setmetatable({}, { __mode = "k" })
-        local mirrors, group, pending = {}, nil, nil
-        local syncing = false
+        local toggles, group, pending = {}, nil, nil
 
         local function flag(path) return ctx.flag("nx." .. tag .. "." .. path) end
         local function keep(el)
@@ -1554,8 +1550,8 @@ do
             for i = 1, #keys - 1 do t = t[keys[i]] end
             t[keys[#keys]] = value
         end
-        -- true while a callback should be ignored: the UI is mirroring runtime state or the build is unloading
-        local function muted() return syncing or nx.stopped end
+        -- callbacks that fire while the build unloads are ignored
+        local function muted() return nx.stopped end
         local function say(text)
             if H.ready then ctx.notify("BRM5", text) end
         end
@@ -1583,9 +1579,9 @@ do
                 if muted() or read(path) == v then return end
                 write(path, v)
                 if after then after(v) end
-                if name == "Enabled" then ctx.notify(titles[s], v and "Enabled" or "Disabled") end
+                if H.ready and name == "Enabled" then ctx.notify(titles[s], v and "Enabled" or "Disabled") end
             end }, flag(path)))
-            mirrors[#mirrors + 1] = { el = el, path = path }
+            toggles[path] = el
             hint(s, text)
             return el
         end
@@ -1668,47 +1664,15 @@ do
         end
 
         -- "Toggle key" of a boolean path; the action sits in the keybind Callback (PC key and MacLib mobile button).
-        -- chord = movement hotkey name: movement reads desktop keys itself, so only the mobile button acts here.
-        function H.key(s, path, chord)
-            local function toggle()
-                if not nx.stopped then write(path, not read(path)) end
-            end
+        function H.key(s, path)
             local el
-            if chord then
-                local function current()
-                    local name = nx.mov.Binds[chord]:match("(%w+)$")
-                    return keyCodes[name] or Enum.KeyCode.Unknown
-                end
-                local assigned = current()
-                el = keep(s:Keybind({ Name = "Toggle key", Default = assigned,
-                    Callback = function(_, origin)
-                        if UIS:GetFocusedTextBox() then return end
-                        if origin == "mobile" or not UIS.KeyboardEnabled then toggle() end
-                    end,
-                    onBinded = function(keyCode)
-                        if muted() then return end
-                        if keyCode.EnumType ~= Enum.KeyCode or RESERVED[keyCode.Name] then
-                            el:Bind(assigned)
-                            say("Reserved key; use another keyboard key")
-                            return
-                        end
-                        assigned = keyCode
-                        local prefix = nx.mov.Binds[chord]:match("^(%w+)%+")
-                        local name = keyCode == Enum.KeyCode.Unknown and "" or keyCode.Name
-                        nx.mov.Binds[chord] = name == "" and "" or (prefix and prefix .. "+" .. name or name)
-                    end,
-                }, flag("key." .. path)))
-                el.IgnoreConfig = true
-                mirrors[#mirrors + 1] = { bind = el, current = current }
-                return el
-            end
             el = keep(ctx.keybind(s, { Name = "Toggle key", Flag = flag("key." .. path),
                 Toggle = function()
-                    if not nx.core.Modules:Get("InputHandler").PauseOpen then toggle() end
+                    if nx.stopped or nx.core.Modules:Need("InputService").PauseOpen then return end
+                    toggles[path]:UpdateState(not read(path))
                 end,
                 OnBinded = function(keyCode)
-                    if muted() then return end
-                    if RESERVED[keyCode.Name] then
+                    if not muted() and RESERVED[keyCode.Name] then
                         el:Bind(Enum.KeyCode.Unknown)
                         say("Reserved key; use another keyboard key")
                     end
@@ -1716,9 +1680,9 @@ do
             }))
             return el
         end
-        function H.main(s, path, chord)
+        function H.main(s, path)
             H.toggle(s, "Enabled", path)
-            H.key(s, path, chord)
+            H.key(s, path)
         end
 
         -- run fn once after `delay` seconds (debounced); for settings that rebuild a feature
@@ -1727,30 +1691,15 @@ do
             if not nx.stopped then fn() end
         end })) end
 
-        -- call after the last card: while the window is open the UI mirrors runtime changes (hotkeys), 5 Hz
+        -- call after the last card: notifications start, and deferred rebuilds get their timer
         function H.finish()
             H.ready = true
-            local nextSync = 0
             nx.core:NewScope("ui." .. tag):Connect(RunService.Heartbeat, function()
-                local now = os.clock()
-                if pending and now >= pending.at then
+                if pending and os.clock() >= pending.at then
                     local fn = pending.fn
                     pending = nil
                     fn()
                 end
-                if now < nextSync or not ctx.Window:GetState() then return end
-                nextSync = now + 0.2
-                syncing = true
-                for _, m in mirrors do
-                    if m.el then
-                        local value = read(m.path) == true
-                        if m.el:GetState() ~= value then m.el:UpdateState(value, true) end
-                    else
-                        local key = m.current()
-                        if m.bind:GetBind() ~= key then m.bind:Bind(key) end
-                    end
-                end
-                syncing = false
             end)
         end
         return H
@@ -1808,9 +1757,11 @@ do
             table.clear(nx.late)
             local s = H.card("Main", "Auto Lockpick")
             H.main(s, "Enabled")
-            H.slider(s, "Window Margin", "Margin", 0, 0.05, 3)
             H.slider(s, "Start Delay", "StartDelay", 0, 2, 2, nil, "s")
-            H.slider(s, "Random Delay", "Jitter", 0, 1, 2, nil, "s")
+            H.advanced(s, "lock", function()
+                H.slider(s, "Random Delay", "Jitter", 0, 1, 2, nil, "s")
+                H.slider(s, "Press Window", "Margin", 0, 0.05, 3, "Smaller = the press lands closer to the center.")
+            end)
             H.finish()
         end)
     end
