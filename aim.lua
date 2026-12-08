@@ -27,11 +27,18 @@ local function defaults()
         PeekBudget = 160,
         TracerFade = 0.95,
         HitMarker = true, Hit = "SHARDS", HitColor = Color3.fromRGB(255, 196, 92), HitAlpha = 1,
+        HitSound = true, HitSoundName = "Default", HitSoundVolume = 85, HitSoundPitch = 100,
         TargetFx = "STRICT", TargetAnim = "SLIDE", PortalSize = 5.5, CubeFront = 0.92, CubeBack = 0.5, CoverCoast = 0.12, Muzzle = "PEEK", MuzzleDim = 0.85,
     }
 end
 
 local KIND_KEY = { player = "Players", npc = "Npcs", zombie = "Zombies" }
+local HIT_SOUNDS = {
+    Default = 106586644436584, Fatality = 115982072912004, ["Minecraft XP"] = 15181891182,
+    ["Minecraft Hit"] = 73571339886360, ["Minecraft Egg"] = 134530432300459, ["Minecraft Bow"] = 111481862692779,
+    Click = 95635059379804, Bell = 124010691633262, Neverlose = 139452805868562, Primordial = 97511223764004,
+}
+local HIT_SOUND_ORDER = { "Default", "Fatality", "Minecraft XP", "Minecraft Hit", "Minecraft Egg", "Minecraft Bow", "Click", "Bell", "Neverlose", "Primordial" }
 
 local function factory(core, opts)
     opts = opts or {}
@@ -784,6 +791,28 @@ local function factory(core, opts)
         inside = true
         return endShot(pcall(originalDischarge, self, ...))
     end)
+    -- hit sound: a small round-robin pool, so overlapping hits do not cut each other off and no Sound is created per hit
+    local soundPool, soundCursor, soundAt = {}, 0, -1
+    local soundParent = game:GetService("SoundService")
+    local function playHitSound()
+        soundCursor = soundCursor % 4 + 1
+        local sound = soundPool[soundCursor]
+        if not sound then
+            sound = Instance.new("Sound")
+            sound.Parent = soundParent
+            soundPool[soundCursor] = sound
+        end
+        local id = "rbxassetid://" .. (HIT_SOUNDS[cfg.HitSoundName] or HIT_SOUNDS.Default)
+        if sound.SoundId ~= id then sound.SoundId = id end
+        sound.Volume = cfg.HitSoundVolume / 100
+        sound.PlaybackSpeed = cfg.HitSoundPitch / 100
+        sound.TimePosition = 0
+        sound:Play()
+    end
+    scope:Defer(function()
+        for _, sound in soundPool do sound:Destroy() end
+        table.clear(soundPool)
+    end)
     core.Net:ObserveLocalBullet(scope, function(uid, _, position, part)
         local now = clock()
         local row = uidRows[uid]
@@ -797,6 +826,11 @@ local function factory(core, opts)
                 if part and part:GetAttribute("ActorUID") ~= nil then
                     hitCursor = hitCursor % 8 + 1
                     hits[hitCursor] = { pos = position, at = now, head = part.Name == "Head", seed = math.random() * 50 }
+                    -- one sound per volley: shotgun pellets land within a few milliseconds of each other
+                    if cfg.HitSound and now - soundAt >= 0.045 then
+                        soundAt = now
+                        playHitSound()
+                    end
                 end
         end
     end)
@@ -1066,6 +1100,7 @@ local function factory(core, opts)
         return s
     end
     function api:Combat() return combat end
+    function api:PlayHitSound() playHitSound() end
     function api:Shots() return log end
     function api:Target() return selected, selPart, selPoint end
     function api:Look(key, value)
@@ -1364,6 +1399,13 @@ function M.buildUI(ctx)
             H.choice(hit, "Style", "Hit", { "Shards", "Bolt" }, nil, nil, upper)
             H.color(hit, "Color", "HitColor")
             H.slider(hit, "Opacity", "HitAlpha", 0.1, 1, 2)
+
+            local sound = H.card("Visuals", "Hit Sound")
+            H.toggle(sound, "Enabled", "HitSound")
+            H.choice(sound, "Sound", "HitSoundName", HIT_SOUND_ORDER, nil, function() nx.aim:PlayHitSound() end)
+            H.slider(sound, "Volume", "HitSoundVolume", 0, 100, 0, nil, "%")
+            H.slider(sound, "Pitch", "HitSoundPitch", 50, 200, 0, "100% = original speed.", "%")
+            H.button(sound, "Preview", function() nx.aim:PlayHitSound() end)
         end
         H.finish()
     end)

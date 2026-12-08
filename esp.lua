@@ -571,7 +571,7 @@ local function factory(core, opts)
             st.rlAt, st.rlFresh = nil, false
             return false
         end
-        if not st.rlAt then st.rlAt, st.rlLen = now - flags.reloadPos, flags.reloadLen end
+        if not st.rlAt then st.rlAt, st.rlLen, st.rlX = now - flags.reloadPos, flags.reloadLen, nil end
         local len = st.rlLen
         local elapsed = now - st.rlAt
         if not len then return elapsed <= RL_NO_TRACK end
@@ -598,7 +598,8 @@ local function factory(core, opts)
     -- Ring around the reload icon: a dim track, an arc that fills with the progress (red to green), the seconds
     -- left beside it, and a short expanding ring when the reload finishes.
     local function drawReload(s, st, iconY, p, left, a, now)
-        local burst = st.rlDone and now - st.rlDone < RL_BURST
+        -- the finishing ring needs a ring position from this reload: none when the timer was off or the icon had no row
+        local burst = cfg.ReloadTimer and st.rlX and st.rlDone and now - st.rlDone < RL_BURST
         if not (iconY and p and cfg.ReloadTimer) then p = nil end
         if not p and not burst then
             hideReload(s)
@@ -612,7 +613,7 @@ local function factory(core, opts)
             st.rlX, st.rlY, st.rlR = x, y, r
             circle(rl.base, x, y, r, C.Dim, a * 0.35)
             local full = p >= 1
-            local col = hpColor(p)
+            local col = hpColor(full and 1 or p)
             local alpha = full and a * (0.6 + 0.4 * math.sin(now * 12)) or a
             local whole = full and RL_SEGMENTS or floor(p * RL_SEGMENTS)
             for i = 1, RL_SEGMENTS do

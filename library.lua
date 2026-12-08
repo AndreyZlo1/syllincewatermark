@@ -1503,6 +1503,8 @@ local heal = (function()
             Threshold = 50,
             Vitamins = true,
             HideAnimation = false,
+            KeepWeapon = false,
+            Overlap = false,
             Combat = { On = false, Timer = 10, Range = 50 },
         }
     end
@@ -1591,7 +1593,7 @@ local heal = (function()
             lastHp = hp
             if not cfg.Enabled or hp > cfg.Threshold then return end
             actors:Flags(me, flags)
-            if flags.medical then
+            if flags.medical and not cfg.Overlap then
                 readyAt = math.max(readyAt, now + SETTLE)
                 return
             end
@@ -1624,6 +1626,20 @@ local heal = (function()
         setMedical = scope:Patch(class, "_setMedical", function(self, item)
             if cfg.HideAnimation and self.IsLocalPlayer then return end
             return setMedical(self, item)
+        end)
+
+        -- the game holsters the weapon while the Medical state is on (EvalEquip -> _canEquip) and draws it again
+        -- afterwards, paying the equip delay: EvalEquip runs with the state hidden so the weapon stays out
+        local evalEquip
+        evalEquip = scope:Patch(inventory, "EvalEquip", function(self, dt)
+            local me = cfg.KeepWeapon and self._localActor
+            local state = me and me.CurrentState
+            local medical = state and state.Medical
+            if not medical then return evalEquip(self, dt) end
+            state.Medical = nil
+            local result = evalEquip(self, dt)
+            state.Medical = medical
+            return result
         end)
 
         function api:Config() return cfg end
@@ -1790,7 +1806,8 @@ do
         -- a control with its own switch; while the switch is off the config holds `off` (default false)
         -- o = { switch = "switch name", off = value, lo, hi, prec } for a slider, { switch, color = true } for a color
         function H.override(s, name, path, default, o, text)
-            local off = o.off == nil and false or o.off
+            local off = o.off
+            if off == nil then off = false end
             local current = read(path)
             local stored = current ~= off and current or default
             keep(s:Toggle({ Name = o.switch, Default = current ~= off, Callback = function(v)
@@ -1929,6 +1946,8 @@ do
             HH.slider(s, "Heal Below", "Threshold", 10, 95, 0, nil, " hp")
             HH.toggle(s, "Use Vitamins", "Vitamins", "Vitamins heal over time and are used for big wounds.")
             HH.toggle(s, "Hide Animation", "HideAnimation", "Hides your own healing animation. The server timer is unchanged.")
+            HH.toggle(s, "Keep Weapon", "KeepWeapon", "Stops the game from holstering your weapon while healing. Server acceptance is unproven.")
+            HH.toggle(s, "Fast Chain", "Overlap", "Uses the next item without waiting for the animation to end. Server acceptance is unproven.")
             HH.head(s, "Combat")
             HH.toggle(s, "Only In Combat", "Combat.On", "Heals only after a hit or with an enemy nearby.")
             HH.slider(s, "Combat Timer", "Combat.Timer", 3, 30, 0, "How long after the last hit you count as in combat.", " s")
