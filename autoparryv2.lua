@@ -10,7 +10,8 @@ local _C = {}
 local _D = {}
 
 local Config = {
-	Version       = "A66",
+	Version       = "A67",
+	WindupTiming  = true,
 	Enabled       = false,
 	Mode          = "Perfect",
 	SpecConsumeWindow = 0.45, -- A46: баф скорости (Jin ElectricWind/Zanshin) снимается на старте удара; помним снятое значение столько секунд
@@ -1473,7 +1474,7 @@ local associatedHitbox = function(th)
 			th.group.serverHitbox, th.group.serverSwingId = best, sid
 			th.group.hbFirstClock = th.hbFirstClock
 		end
-		if Config.HitboxRetime ~= false and th.contactAbs then
+		if Config.HitboxRetime ~= false and th.contactAbs and not th.srvContactAbs and (th.strike or 1) <= 2 then
 			local nowHb = os.clock()
 			local hbLead = Config.HitboxContactLead or 0.02
 			-- A29: хитбокс виден у нас в Ts+downlink; contactAbs после REPLICA-AGE живёт в кадре Ts.
@@ -1782,7 +1783,9 @@ local hitboxGeom = function(th)
 	if flatLook.Magnitude < 0.05 then return nil end
 	flatLook = flatLook.Unit
 
-	local skG = th.styleKey or string.lower(tostring(th.style or ""))
+	-- A66: ключ с @awakened/@aerial, как у hitTL (resolveInfo). Раньше тут был базовый styleKey, и досягаемость V2 считалась по базе:
+	-- wrestling@awakened M2StepForwardStuds 9 (SlamCity) против 4, basic@awakened шаг 4 против 0, ali/dragon@awakened грэб-смещение 2.8/2.6 против 0.
+	local skG = th.cfgKey or th.styleKey or string.lower(tostring(th.style or ""))
 	local forward = styleForward(skG, th.kind)
 	                or ((th.kind == "M2") and Config.M2Forward or Config.M1Forward)
 	do
@@ -2925,6 +2928,7 @@ _D.STYLE_ALIAS = {
 	kickboxing = "kickboxing", kickbox = "kickboxing",
 	kyokushin = "kyokushin", kyokushinkarate = "kyokushin",
 	mishima = "mishima", lethwei = "lethwei", jin = "jin",
+	taijutsuv2 = "taijutsu",
 }
 local styleKeyCache = {}
 local styleKey = function(s)
@@ -3910,7 +3914,7 @@ _C.aliCritReady = function(now)
 	LPH_ATTRIBUTES(VM(NONE))
 	local c = localChar()
 	if not c then return false, "no-character" end
-	if c:GetAttribute("M2Cooldown") or c:GetAttribute("M2CD") then return false, "M2Cooldown" end
+	if not _C.aliEvCfg().ignoreM2 and (c:GetAttribute("M2Cooldown") or c:GetAttribute("M2CD")) then return false, "M2Cooldown" end
 	if now < (State.aliCritLockUntil or 0) then return false, "own-crit-lock" end
 	-- собственный кулдаун додж-крита (EvasiveCounter.Cooldown, в дампе 06.11 = 7с) -- без этого абьюз доджит впустую, пока крит «в откате»
 	local ec = _C.aliEvCfg()
@@ -3924,16 +3928,17 @@ _C.aliEvCfg = function()
 	local e = _C.aliEvCfgCache
 	if e then return e end
 	loadGameModules()
-	local cd, shared, range = 7, 4, 22
+	local cd, shared, range, ignoreM2 = 7, 4, 22, false
 	if GameData.cfg and GameData.cfg.GetStyleEvasiveCounter then
 		local ok, v = pcall(GameData.cfg.GetStyleEvasiveCounter, "ali")
 		if ok and type(v) == "table" then
 			cd = tonumber(v.Cooldown) or cd
 			shared = tonumber(v.SharedLockout) or shared
 			range = tonumber(v.MaxRange) or range
+			ignoreM2 = v.IgnoreM2Cooldown == true
 		end
 	end
-	e = { cd = cd, shared = shared, range = range }
+	e = { cd = cd, shared = shared, range = range, ignoreM2 = ignoreM2 }
 	if GameData.cfg then _C.aliEvCfgCache = e end
 	return e
 end
@@ -4799,11 +4804,17 @@ _C.followUpOfParry = function(th)
 	if Config.FollowUpCover == false then return false end
 	local g = th.group
 	if not g or (th.strike or 1) < 2 or g.cancelled then return false end
-	local f = g.first
-	if not f or f == th or f.resolved or f.dodged or f.coveredByDodge then return false end
-	if not (f.plannedParry or f.pressed) then return false end
-	if isMustDodge(f) then return false end
-	return true
+	local now = os.clock()
+	for k = 1, th.strike - 1 do
+		local f = g.strikes[k]
+		if f and not f.resolved and not f.dodged and not f.coveredByDodge
+			and (f.plannedParry or f.pressed)
+			and f.detectClock + f.contact0 > now - 0.2
+			and not isMustDodge(f) then
+			return true
+		end
+	end
+	return false
 end
 
 State.ap = {
@@ -6083,7 +6094,7 @@ if th.kind == "M2" and not th.sprintLocked and (now - (th.detectClock or now)) <
 				decl = math.max(th.initSpeed or 1, 0.05)
 			end
 			local expect = decl * dtReal
-			if jump > expect + (Config.ThrottleCatchPad or 0.07) then
+			if jump > expect + (Config.ThrottleCatchPad or 0.07) and not th.srvContactAbs then
 				local hbJ = th.hitTLReal or th.hitTL
 				if type(hbJ) == "number" then
 					local remJ = hbJ - tp / math.max(tpSpeed(th.track), 0.05)
@@ -6200,7 +6211,9 @@ if th.kind == "M2" and not th.sprintLocked and (now - (th.detectClock or now)) <
 
 	end
 
-	if th.hbContactAbs then
+	if th.srvContactAbs then
+		remaining = th.srvContactAbs - now
+	elseif th.hbContactAbs then
 		local hbRem = th.hbContactAbs - now
 		if hbRem < 0 then hbRem = 0 end
 		remaining = hbRem
@@ -6210,7 +6223,7 @@ if th.kind == "M2" and not th.sprintLocked and (now - (th.detectClock or now)) <
 	remaining = math.max(remaining, 0)
 	th.contactAbs = now + remaining
 	local holdRem = remaining
-	if playing and th.track then
+	if playing and th.track and not th.srvContactAbs then
 		local skipLiveHold = Config.HitboxCommitPress ~= false and th.kind == "M2"
 			and th.animDesync == true
 		if not skipLiveHold then
@@ -6440,6 +6453,9 @@ local onAttack = function(attackerHRP, info, model, id, track, origin, hbPart)
 			fromTable = true
 		else
 			hitTL = hitTimeline(info, combo, aMult)
+			if info.t == "M2" and GameData.cfg and GameData.cfg.GetStyleNumber then
+				hitTL = hitTL / GameData.cfg.GetStyleNumber(info.cfgKey or styleKey(info.s), "M2SwingSpeed", 1)
+			end
 		end
 		hitTL = _C.applyGrabSwingSpeed(info, track, hitTL)
 	end
@@ -6627,28 +6643,30 @@ local onAttack = function(attackerHRP, info, model, id, track, origin, hbPart)
 	local q = Pending[name]; if not q then q = {}; Pending[name] = q end
 	q[#q+1] = rec
 	if info.contacts and info.contacts[2] then
-		local group = { cancelled = false, held = false, first = th }
+		local group = { cancelled = false, held = false, strikes = { th } }
 		th.group, th.strike = group, 1
-		local hit2     = info.contacts[2]
-		local hit2Real = hit2
-		local rem2 = math.max(0, hit2Real - already / tpSpeed(track))
-		local th2 = table.clone(th)
-		th2.hitTL, th2.hitTLReal, th2.contact0, th2.contactAbs = hit2, hit2Real, rem2, nowClock + rem2
-		th2.strike, th2.pressed, th2.dodged = 2, false, false
-		group.second = th2
-		th2.pressDt, th2.faceDot, th2.rec = nil, nil, nil
-		th2.hitboxSeen, th2.hitboxSynced, th2.hitboxPart = nil, nil, nil
-		Threats[#Threats+1] = th2
-		local rec2 = { clock = nowClock, detectServer = nowServer, type = info.t, style = info.s,
-			id = id, contact = rem2, pingRaw = rec.pingRaw, combo = combo,
-			speed = speed, matched = false, th = th2, strike = 2 }
-		th2.rec = rec2
-		q[#q+1] = rec2
-		diagPush("MULTI  t=%.2f  %s M2 contacts=[%.0f,%.0f]ms markers=[%.0f,%.0f]ms speed=%.2f", nowClock, name, remaining0*1000, rem2*1000,
-				info.contacts[1]*1000, info.contacts[2]*1000, speed)
+		for k = 2, #info.contacts do
+			local hitK = info.contacts[k]
+			local remK = math.max(0, hitK - already / tpSpeed(track))
+			local thK = table.clone(th)
+			thK.hitTL, thK.hitTLReal, thK.contact0, thK.contactAbs = hitK, hitK, remK, nowClock + remK
+			thK.strike, thK.pressed, thK.dodged = k, false, false
+			group.strikes[k] = thK
+			thK.pressDt, thK.faceDot, thK.rec = nil, nil, nil
+			thK.hitboxSeen, thK.hitboxSynced, thK.hitboxPart = nil, nil, nil
+			Threats[#Threats+1] = thK
+			local recK = { clock = nowClock, detectServer = nowServer, type = info.t, style = info.s,
+				id = id, contact = remK, pingRaw = rec.pingRaw, combo = combo,
+				speed = speed, matched = false, th = thK, strike = k }
+			thK.rec = recK
+			q[#q+1] = recK
+			diagPush("MULTI  t=%.2f  %s M2 s%d/%d contact=%.0fms marker=%.0fms speed=%.2f", nowClock, name, k, #info.contacts,
+				remK * 1000, hitK * 1000, speed)
+		end
 	end
 	while #q > 10 do table.remove(q, 1) end
 	_C.consumeWindup(th, name, nowClock)
+	_C.consumeM1Windup(th, nowClock)
 
 	if State.status ~= "PARRY" then State.status = "THREAT" end
 	State.parryCount = State.parryCount + 1
@@ -7466,7 +7484,7 @@ local schedulerStep = function(now)
 				end
 			end
 			th.velLead = velLead(th.attackerHRP, th)
-			if th.trackPlaying and not th.predDone and (th.geomFaceToMe or 1) < 0.2
+			if th.trackPlaying and not th.predDone and not th.srvContactAbs and (th.geomFaceToMe or 1) < 0.2
 				and (th.geomDist2d or 99) <= (Config.Range or 18)
 				and (th.angClose or 0) > 0.5 then
 				local need = math.max(0, math.rad(th.geomAngToMe or 90) - math.rad(55))
@@ -8548,12 +8566,9 @@ local schedulerStep = function(now)
 				wantBlock.pressed  = true
 				wantBlock.didPressClock = now
 				wantBlock.pressDt  = wantBlock.contactAbs - now
-				if (wantBlock.strike or 1) == 1 and wantBlock.group and wantBlock.group.second
-					and not wantBlock.group.second.pressed then
-					local t2 = wantBlock.group.second.contactAbs
-					if type(t2) == "number" then
-						State.multiRearmUntil = math.max(State.multiRearmUntil or 0, t2 + 0.10)
-					end
+				local nextStrike = wantBlock.group and wantBlock.group.strikes[wantBlock.strike + 1]
+				if nextStrike and not nextStrike.pressed and type(nextStrike.contactAbs) == "number" then
+					State.multiRearmUntil = math.max(State.multiRearmUntil or 0, nextStrike.contactAbs + 0.10)
 				end
 				do
 					local pwinP = (Config.PerfectWindowLive ~= false and GameData.perfectWindow)
@@ -8755,7 +8770,7 @@ local function onOutcome(attacker, result, kind, eventClock)
 		for i = #q, 1, -1 do
 			local r = q[i]
 			local age = eventClock - r.clock
-			if age >= 0 and age <= Config.MatchWindow and outcomeTypeMatches(r.type, kind) then
+			if age >= 0 and age <= math.max(Config.MatchWindow, (r.contact or 0) + 0.45) and outcomeTypeMatches(r.type, kind) then
 				local pred = r.contact or 0
 				local leftover = pred > 0.15 and age < math.max(0.06, pred * 0.22)
 				if leftover then
@@ -8875,8 +8890,8 @@ local function onOutcome(attacker, result, kind, eventClock)
 		-- s2 ни разу не пришёл, но скрипт жал CD-PRESS и тратил додж). Раньше отменяли только при strike>=2.
 		local grp = rec.th.group
 		grp.cancelled = true
-		local nxt = grp.second
-		if nxt and nxt ~= rec.th then
+		for k = rec.th.strike + 1, #grp.strikes do
+			local nxt = grp.strikes[k]
 			nxt.resolved = true
 			if nxt.rec then nxt.rec.matched = true end
 		end
@@ -9051,7 +9066,7 @@ V93.attrEdge = setmetatable({}, { __mode = "k" })
 V93.attrConn = setmetatable({}, { __mode = "k" })
 _C.edgeApply = function(th, edge, how)
 	LPH_ATTRIBUTES(VM(NONE))
-	if th.edgeApplied or th.resolved or not th.contactAbs then return end
+	if th.edgeApplied or th.resolved or th.srvContactAbs or not th.contactAbs then return end
 	local d = edge - th.detectClock
 	local thr = Config.AttrAnchorMs or 0.10
 	if Config.AttrAnchor ~= true or math.abs(d) < thr or math.abs(d) > 0.5 then
@@ -9294,7 +9309,7 @@ _C.retimeStrike = function(th, m, now, m2, split)
 		if cfg and cfg.GetScaledHitboxDelay then return cfg.GetScaledHitboxDelay(di, mc) end
 		return p / math.max(0.05, mc)
 	end
-	if (th.group and th.group.second ~= nil) or th.strike == 2 then
+	if th.group then
 		local d = cfg and cfg.GetStyleM2MultiHitDelays and cfg.GetStyleM2MultiHitDelays(key)
 		local di = type(d) == "table" and d[th.strike or 1] or nil
 		if type(di) == "number" then newTL = remapTL(di) end
@@ -9336,7 +9351,7 @@ _C.onCritWindup = function(ev, attackerName, arg, arg2, arg3)
 		if t.name == attackerName and t.kind == "M2" and not t.resolved and (now - (t.detectClock or now)) < 0.5 then
 			seen = true
 			if ev == "StyleCritWindup" and okArg and Config.CritWindupRetime ~= false and not t.windupMult then
-				local multi = (t.group and t.group.second ~= nil) or t.strike == 2
+				local multi = t.group ~= nil
 				if multi or m2 or math.abs(arg / (t.attackMult or 1) - 1) >= 0.04 then
 					if _C.retimeStrike(t, arg, now, m2, split) then applied = applied + 1 end
 				end
@@ -9354,11 +9369,53 @@ _C.consumeWindup = function(th, name, now)
 	if not p or th.kind ~= "M2" then return end
 	_C.WindupPending[name] = nil
 	if now - p.t > 0.30 or Config.CritWindupRetime == false then return end
-	local second = th.group and th.group.second
-	if second or p.m2 or math.abs(p.m / (th.attackMult or 1) - 1) >= 0.04 then
-		_C.retimeStrike(th, p.m, now, p.m2, p.split)
-		if second then _C.retimeStrike(second, p.m, now, p.m2, p.split) end
+	if th.group or p.m2 or math.abs(p.m / (th.attackMult or 1) - 1) >= 0.04 then
+		for _, strike in ipairs(th.group and th.group.strikes or { th }) do
+			_C.retimeStrike(strike, p.m, now, p.m2, p.split)
+		end
 	end
+end
+
+_C.M1WindupPending = setmetatable({}, { __mode = "k" })
+_C.applyM1Windup = function(th, hitClock, now)
+	LPH_ATTRIBUTES(VM(NONE))
+	local old = th.contactAbs
+	th.srvContactAbs, th.contactAbs = hitClock, hitClock
+	th.contact0 = hitClock - th.detectClock
+	th.replicaAge = timingOneWay()
+	th.hbContactAbs, th.catchRemain = nil, nil
+	th.serverProven, th.suspect, th.provenBy = true, false, "windup"
+	th.serverProofClock = th.serverProofClock or now
+	th.bornLate = (hitClock - now) < (Config.PerfectMin or 0.05) + uplink() or nil
+	if th.rec then th.rec.contact, th.rec.bornLate = th.contact0, th.bornLate end
+	diagPush("WINDUP t=%.3f %s M1 c%d contactIn %+.0f→%+.0fms (server)", now, tostring(th.name), th.combo or 0,
+		(old - now) * 1000, (hitClock - now) * 1000)
+end
+_C.onM1Windup = function(model, serverHit)
+	LPH_ATTRIBUTES(VM(NONE))
+	if Config.WindupTiming == false then return end
+	if typeof(model) ~= "Instance" or model == localChar() or type(serverHit) ~= "number" then return end
+	local left = serverHit - Workspace:GetServerTimeNow()
+	if not (left > -0.05 and left < 1.5) then return end
+	local now = os.clock()
+	local hitClock = now + left
+	for i = #Threats, 1, -1 do
+		local th = Threats[i]
+		if th.attackerModel == model and th.kind == "M1" and not th.resolved and not th.srvContactAbs
+			and (now - th.detectClock) < 0.2 then
+			_C.applyM1Windup(th, hitClock, now)
+			return
+		end
+	end
+	_C.M1WindupPending[model] = { hitClock = hitClock, t = now }
+end
+_C.consumeM1Windup = function(th, now)
+	LPH_ATTRIBUTES(VM(NONE))
+	if th.kind ~= "M1" or not th.attackerModel then return end
+	local p = _C.M1WindupPending[th.attackerModel]
+	if not p then return end
+	_C.M1WindupPending[th.attackerModel] = nil
+	if now - p.t < 0.2 then _C.applyM1Windup(th, p.hitClock, now) end
 end
 
 task.spawn(function()
@@ -9370,6 +9427,11 @@ task.spawn(function()
 	ure.OnClientEvent:Connect(function(eventName, attacker, victim, ...)
 		LPH_ATTRIBUTES(VM(NONE))
 		if type(eventName) ~= "string" then return end
+		if eventName == "M1Windup" then
+			local _, serverHit = ...
+			_C.onM1Windup(attacker, serverHit)
+			return
+		end
 		if eventName == "StyleEvasiveCounter" then
 			if attacker ~= myName then return end
 			local now = os.clock()
