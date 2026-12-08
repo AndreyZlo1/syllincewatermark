@@ -1484,8 +1484,6 @@ local function lockpick(core, opts)
     return api
 end
 
--- Auto Heal: uses medical items from the inventory when health drops. The client only sends the request
--- ("UseMedical", item); the server owns the item timer, so the module reacts instantly but cannot shorten it.
 local heal = (function()
     local ITEMS = { "Bandage", "Dressing", "Vitamins" }
     local GRACE = 0.6
@@ -1509,7 +1507,6 @@ local heal = (function()
         }
     end
 
-    -- Dressing first, then the bandage: the bandage heals 25 instead of 10 right after a dressing.
     local function choose(have, missing, chained, vitamins)
         if vitamins and have.Vitamins > 0 and missing >= VITAMINS_MISSING then return "Vitamins" end
         if chained and have.Bandage > 0 then return "Bandage" end
@@ -1598,7 +1595,6 @@ local heal = (function()
                 return
             end
             if now < readyAt or flags.lockpick or flags.dragging then return end
-            -- vitamins restore health over several seconds: wait until it stops rising, or a hit lands
             if ticking then
                 if lastHit < lastUse and now - math.max(lastRise, lastUse) <= RISE_IDLE then return end
                 ticking = false
@@ -1621,17 +1617,14 @@ local heal = (function()
         end
         scope:Connect(RunService.Heartbeat, step)
 
-        -- cosmetic only: the local first-person animation, held model and sound of the medical state are skipped
         local setMedical
         setMedical = scope:Patch(class, "_setMedical", function(self, item)
             if cfg.HideAnimation and self.IsLocalPlayer then return end
             return setMedical(self, item)
         end)
 
-        -- the game holsters the weapon while the Medical state is on (EvalEquip -> _canEquip) and draws it again
-        -- afterwards, paying the equip delay: EvalEquip runs with the state hidden so the weapon stays out
-        local evalEquip
-        evalEquip = scope:Patch(inventory, "EvalEquip", function(self, dt)
+        local evalEquip = inventory.EvalEquip
+        scope:Patch(inventory, "EvalEquip", function(self, dt)
             local me = cfg.KeepWeapon and self._localActor
             local state = me and me.CurrentState
             local medical = state and state.Medical
@@ -1650,10 +1643,6 @@ local heal = (function()
     return { Defaults = defaults, Choose = choose, new = new }
 end)()
 
--- ── Syllinse loader integration ──────────────────────────────────────────────────────────────────────
--- This file is module #1 of the loader: it boots the nextgen core once the match is ready and publishes the
--- shared runtime state as getgenv().__nxLoader. Feature modules read their objects from it (nx.esp, nx.aim, ...)
--- and build their cards with nx.ui. Auto Lockpick and Auto Heal live here too.
 local Entry = {}
 do
     local function copy(t)
@@ -1674,7 +1663,6 @@ do
             draining = false
         end)
     end
-    -- feature creation and UI building run in call order, only after the game is ready
     function nx.whenReady(fn)
         if nx.stopped then return end
         queue[#queue + 1] = fn
@@ -1693,8 +1681,6 @@ do
         if env.__nxLoader == self then env.__nxLoader = nil end
     end
 
-    -- Card helpers for every module's buildUI. Paths are dotted ("Skeleton.On") into the live config table that
-    -- getCfg() returns; setter(path, value), when given, replaces direct writes for features with their own API.
     function nx.ui(ctx, tag, getCfg, setter)
         local RunService = game:GetService("RunService")
         local RESERVED = { RightShift = true, RightControl = true }
@@ -1719,18 +1705,15 @@ do
             for i = 1, #keys - 1 do t = t[keys[i]] end
             t[keys[#keys]] = value
         end
-        -- callbacks that fire while the build unloads are ignored
         local function muted() return nx.stopped end
         local function say(text)
             if H.ready then ctx.notify("BRM5", text) end
         end
-        -- one-line hint under a control; only for settings that are not obvious from their name
         function H.note(s, text) return keep(s:SubLabel({ Text = text })) end
         local function hint(s, text)
             if text then H.note(s, text) end
         end
 
-        -- title = false: a bundle of several features, the first H.head is the card's only header
         function H.card(tab, title, text)
             local page = ctx.tabs[tab]
             assert(page, "the loader has no '" .. tab .. "' tab: use the BRM5 Tabs list from the current loaderv10main.lua")
@@ -1741,8 +1724,6 @@ do
             hint(s, text)
             return s
         end
-        -- sub-group inside a card: divider + header (no divider when it opens the card)
-        -- the group name also titles the notifications of the "Enabled" toggles that follow it
         function H.head(s, name, first)
             titles[s] = name
             if not first then keep(s:Divider()) end
@@ -1771,7 +1752,6 @@ do
             hint(s, text)
             return el
         end
-        -- codec = { encode = label -> value, decode = value -> label } when the config stores something other than the label
         function H.choice(s, name, path, options, text, after, codec)
             local function decode(v)
                 if codec then return codec.decode(v) end
@@ -1803,8 +1783,6 @@ do
             return list
         end
 
-        -- a control with its own switch; while the switch is off the config holds `off` (default false)
-        -- o = { switch = "switch name", off = value, lo, hi, prec } for a slider, { switch, color = true } for a color
         function H.override(s, name, path, default, o, text)
             local off = o.off
             if off == nil then off = false end
@@ -1831,7 +1809,6 @@ do
             hint(s, text)
         end
 
-        -- rarely changed settings behind one "Advanced" switch (hidden by default, not saved in configs)
         function H.advanced(s, key, build)
             local els = {}
             local switch = s:Toggle({ Name = "Advanced", Default = false, Callback = function(v)
@@ -1844,7 +1821,6 @@ do
             for _, el in els do el:SetVisibility(false) end
         end
 
-        -- "Toggle key" of a boolean path; the action sits in the keybind Callback (PC key and MacLib mobile button).
         function H.key(s, path)
             local el
             el = keep(ctx.keybind(s, { Name = "Toggle key", Flag = flag("key." .. path),
@@ -1866,13 +1842,11 @@ do
             H.key(s, path)
         end
 
-        -- run fn once after `delay` seconds (debounced); for settings that rebuild a feature
         function H.defer(fn, delay) pending = { fn = fn, at = os.clock() + delay } end
         function H.button(s, name, fn) return keep(s:Button({ Name = name, Callback = function()
             if not nx.stopped then fn() end
         end })) end
 
-        -- call after the last card: notifications start, and deferred rebuilds get their timer
         function H.finish()
             H.ready = true
             nx.core:NewScope("ui." .. tag):Connect(RunService.Heartbeat, function()
@@ -1936,7 +1910,6 @@ do
     function Entry.buildUI(ctx)
         nx.whenReady(function()
             local H = nx.ui(ctx, "lock", function() return nx.lock:Config() end, function(path, value) nx.lock:Set(path, value) end)
-            -- last in BuildOrder: cards that modules queued in nx.late land at the bottom of their tabs
             for _, build in nx.late do build() end
             table.clear(nx.late)
             local HH = nx.ui(ctx, "heal", function() return nx.heal:Config() end)
@@ -1967,5 +1940,4 @@ end
 
 Entry.Lockpick = setmetatable({ Defaults = lockpickDefaults }, { __call = function(_, ...) return lockpick(...) end })
 Entry.Heal = heal
--- the loader gets start / stop / buildUI from this table; core.spec and the other tests still see Core through __index
 return setmetatable(Entry, { __index = Core })

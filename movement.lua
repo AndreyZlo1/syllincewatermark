@@ -273,9 +273,6 @@ local function factory(core, opts)
         local free = cfg.Enabled and owned and c and getmetatable(c) == class and not blocked(c, a)
         local tp = free and cfg.ThirdPerson.On and not a.UsingBinoculars
         if not tp or zoomActor ~= a then releaseZoom() end
-        -- The game zeroes Zoom inside Update while first person is locked (camera._lockedFP or the FIRST_PERSON server
-        -- global). The settings object rejects writes from the client, so the global is shadowed with rawset on the
-        -- proxy itself for this one call and the raw slot is put back afterwards.
         local lockedFP, rawFP = self._lockedFP, rawget(settings, "FIRST_PERSON")
         if tp then
             if not zoomActor then zoomActor, zoomBefore = a, a.Zoom end
@@ -506,15 +503,12 @@ local function factory(core, opts)
     return cfg, stats, scope
 end
 
--- ── Syllinse loader integration (start / buildUI) ─────────────────────────────────────────────────────
--- Shared state comes from library.lua (module #1) as getgenv().__nxLoader.
 local M = { Defaults = defaults }
 
 function M.start()
     local nx = getgenv().__nxLoader
     nx.whenReady(function()
         nx.mov, nx.movStats, nx.movScope = factory(nx.core, { Config = nx.seeds.mov })
-        -- the on-screen mode list has no UI switch, so it starts hidden
         if not nx.seeds.mov then nx.mov.Binds.Hud = false end
     end)
 end

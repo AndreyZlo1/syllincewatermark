@@ -11,7 +11,6 @@ local REF_TAN = math.tan(math.rad(35))
 
 local floor, clamp, sqrt = math.floor, math.clamp, math.sqrt
 
--- Every target class has its own switches and colors. Box is "Corners", "Full" or "Off".
 local DEFAULT_CONFIG = {
     Enabled = true,
     Players = {
@@ -73,7 +72,7 @@ local POSE = {
 }
 local HORIZONTAL = { [2] = { 0.55, 1.70 }, [4] = { 0.70, 1.20 }, [8] = { 0.70, 1.40 } }
 local STATE_ROWS = 10
-local RL_SEGMENTS, RL_GRACE, RL_BURST, RL_NO_TRACK = 14, 2.5, 0.45, 12
+local RL_CELLS, RL_GRACE, RL_NO_TRACK = 5, 2.5, 12
 local ARROW_COLORS = {
     Player = { Color3.fromRGB(255, 84, 84), Color3.fromRGB(255, 160, 150), Color3.fromRGB(255, 50, 60), Color3.fromRGB(255, 228, 222) },
     Npc = { Color3.fromRGB(255, 200, 40), Color3.fromRGB(255, 232, 130), Color3.fromRGB(255, 184, 20), Color3.fromRGB(255, 246, 205) },
@@ -168,9 +167,9 @@ local function factory(core, opts)
     local stats = { rigMs = 0, drawMs = 0, scanMs = 0, kb = 0, frames = 0, ms = 0, worstMs = 0, boxes = 0, arrows = 0, skeletons = 0, rays = 0, drawings = 0, scanned = 0 }
 
     local D = core.Draw.new({ Font = font, TextSize = TS, OutlineColor = C.TextOutline })
-    local wrap, show, hide, setColor = D.wrap, D.show, D.hide, D.setColor
-    local line, rect, text, tri, circle = D.line, D.rect, D.text, D.tri, D.circle
-    local newLine, newRect, newText, newTri, newCircle = D.newLine, D.newRect, D.newText, D.newTri, D.newCircle
+    local wrap, show, hide = D.wrap, D.show, D.hide
+    local line, rect, text, tri = D.line, D.rect, D.text, D.tri
+    local newLine, newRect, newText, newTri = D.newLine, D.newRect, D.newText, D.newTri
     local outlineOf = {}
     local function outlineFor(col)
         local o = outlineOf[col]
@@ -247,8 +246,8 @@ local function factory(core, opts)
         local rl = s.rl
         if not rl or not s.rlOn then return end
         s.rlOn = false
-        hide(rl.base) hide(rl.burst) hide(rl.txt)
-        for i = 1, RL_SEGMENTS do hide(rl.arc[i]) end
+        hide(rl.txt)
+        for i = 1, RL_CELLS do hide(rl.cells[i]) end
     end
     local function hideSlot(s)
         hideBox(s)
@@ -314,7 +313,6 @@ local function factory(core, opts)
         r.icon, r.txt = ic, p
     end
 
-    -- only the data the class actually displays is gathered
     local function refreshInfo(actor, st, grp, now)
         st.infoAt = now
         st.nw = 0
@@ -563,82 +561,53 @@ local function factory(core, opts)
         end
     end
 
-    -- Reload progress comes from the length of the reload animation. `_reloading` can stay set long after the
-    -- animation ended (bots, actors that stopped replicating), so a reload that outlives it by RL_GRACE is stale.
     local function reloadOf(st, flags, now)
         if not flags.reloading then
-            if st.rlAt and st.rlFresh and st.rlP >= 0.6 then st.rlDone = now end
-            st.rlAt, st.rlFresh = nil, false
+            st.rlAt = nil
             return false
         end
-        if not st.rlAt then st.rlAt, st.rlLen, st.rlX = now - flags.reloadPos, flags.reloadLen, nil end
+        if not st.rlAt then st.rlAt, st.rlLen = now - flags.reloadPos, flags.reloadLen end
         local len = st.rlLen
         local elapsed = now - st.rlAt
         if not len then return elapsed <= RL_NO_TRACK end
-        if elapsed > len + RL_GRACE then
-            st.rlFresh = false
-            return false
-        end
-        st.rlFresh, st.rlP = true, elapsed / len
-        return true, st.rlP, len - elapsed
+        if elapsed > len + RL_GRACE then return false end
+        return true, elapsed / len, len - elapsed
     end
 
-    local TAU = math.pi * 2
     local function reloadWidgets(s)
         local rl = s.rl
         if not rl then
             local z = s.zb + 150
-            rl = { base = newCircle(z, false, 24), burst = newCircle(z + 1, false, 24), arc = {}, txt = newText(z + 20) }
-            rl.base.raw.Thickness = 1.5
-            for i = 1, RL_SEGMENTS do rl.arc[i] = newLine(z + 2 + i) end
+            rl = { cells = {}, txt = newText(z + RL_CELLS + 1) }
+            for i = 1, RL_CELLS do rl.cells[i] = newRect(z + i) end
             s.rl = rl
         end
         return rl
     end
-    -- Ring around the reload icon: a dim track, an arc that fills with the progress (red to green), the seconds
-    -- left beside it, and a short expanding ring when the reload finishes.
-    local function drawReload(s, st, iconY, p, left, a, now)
-        -- the finishing ring needs a ring position from this reload: none when the timer was off or the icon had no row
-        local burst = cfg.ReloadTimer and st.rlX and st.rlDone and now - st.rlDone < RL_BURST
-        if not (iconY and p and cfg.ReloadTimer) then p = nil end
-        if not p and not burst then
+    local function drawReload(s, st, iconY, p, left, a)
+        if not (iconY and p and cfg.ReloadTimer) then
             hideReload(s)
             return
         end
         local rl = reloadWidgets(s)
         s.rlOn = true
-        if p then
-            local x, y, isz = stX + stIsz * 0.5, iconY + stIsz * 0.5, stIsz
-            local r = isz * 0.5 + 3
-            st.rlX, st.rlY, st.rlR = x, y, r
-            circle(rl.base, x, y, r, C.Dim, a * 0.35)
-            local full = p >= 1
-            local col = hpColor(full and 1 or p)
-            local alpha = full and a * (0.6 + 0.4 * math.sin(now * 12)) or a
-            local whole = full and RL_SEGMENTS or floor(p * RL_SEGMENTS)
-            for i = 1, RL_SEGMENTS do
-                local seg = rl.arc[i]
-                if i <= whole or (i == whole + 1 and not full) then
-                    local a0 = (i - 1) / RL_SEGMENTS * TAU - 1.5707963
-                    local a1 = (i <= whole and i / RL_SEGMENTS or p) * TAU - 1.5707963
-                    line(seg, x + math.cos(a0) * r, y + math.sin(a0) * r, x + math.cos(a1) * r, y + math.sin(a1) * r, col, 2, alpha)
-                else hide(seg) end
-            end
-            if full then
-                hide(rl.txt)
-            else
-                local tenths = floor(left * 10 + 0.5)
-                if st.rlT ~= tenths then st.rlT, st.rlS = tenths, string.format("%.1f", tenths / 10) end
-                textO(rl.txt, st.rlS, x + r + 3, y - (TS - 2) * 0.5 - 1, C.TextDim, a, TS - 2, outlineFor(C.TextDim))
-            end
-        else
-            hide(rl.base) hide(rl.txt)
-            for i = 1, RL_SEGMENTS do hide(rl.arc[i]) end
+        local isz = stIsz
+        local h = math.max(floor((isz - (RL_CELLS - 1)) / RL_CELLS), 1)
+        local x = stX + isz + 2
+        local bottom = iconY + isz
+        local loaded = p >= 1 and RL_CELLS or floor(p * RL_CELLS)
+        for i = 1, RL_CELLS do
+            local y = bottom - i * (h + 1) + 1
+            if i <= loaded then rect(rl.cells[i], x, y, 4, h, C.Paper, a)
+            else rect(rl.cells[i], x, y, 4, h, C.Ink, a * 0.45) end
         end
-        if burst then
-            local t = (now - st.rlDone) / RL_BURST
-            circle(rl.burst, st.rlX, st.rlY, st.rlR + 3 + 14 * t, C.HpHigh, a * (1 - t), 2 - t)
-        else hide(rl.burst) end
+        if p >= 1 then
+            hide(rl.txt)
+        else
+            local tenths = floor(left * 10 + 0.5)
+            if st.rlT ~= tenths then st.rlT, st.rlS = tenths, string.format("%.1f", tenths / 10) end
+            textO(rl.txt, st.rlS, x + 7, iconY + (isz - (TS - 2)) * 0.5 - 1, C.TextDim, a, TS - 2, outlineFor(C.TextDim))
+        end
     end
 
     local function drawActor(s, actor, st, rel, color, now, minX, minY, maxX, maxY, dist, fovScale, rigOk)
@@ -773,7 +742,7 @@ local function factory(core, opts)
             if flags.downed then put("Downed") end
             local reloading, progress, left = reloadOf(st, flags, now)
             local iconY = reloading and put("Reload") or nil
-            drawReload(s, st, iconY, progress, left, a, now)
+            drawReload(s, st, iconY, progress, left, a)
             if aiming then put("Aim") end
             if actor.Sprinting then put("Run") end
             if flags.medical then put("Heal") end
@@ -792,8 +761,6 @@ local function factory(core, opts)
 
     local TIP_Y, WING_Y, WING_X, NOTCH_Y = 1.0, -0.8, 0.78, -0.32
 
-    -- Slots are pooled per class: the glow image of a slot is decoded once and never swapped, so an arrow that
-    -- changes rank (distance order) only moves, instead of reloading its texture.
     local function newArrow(cls, i)
         local z = 9100 + ARROW_CLASS_INDEX[cls] * 1000 + i * 20
         local slot = { halo = wrap("Image", z), body = {}, edge = {}, txt = newText(z + 19) }
@@ -824,7 +791,6 @@ local function factory(core, opts)
         local slot = pool[n]
         if not slot then slot = newArrow(cls, n) pool[n] = slot end
         local col = ARROW_COLORS[cls]
-        -- three opacity steps by distance: a continuous value would rewrite every part of every arrow each frame
         local a = 0.8 + 0.1 * floor(clamp(1 - dist / 1500, 0, 1) * 2 + 0.5)
 
         local halo, hc = slot.halo, slot.halo.c
@@ -860,7 +826,6 @@ local function factory(core, opts)
         else hide(slot.txt) end
     end
 
-    -- hides the slots a class drew last frame but not this frame
     local function hideArrows()
         for c = 1, #ARROW_CLASSES do
             local cls = ARROW_CLASSES[c]
@@ -1077,7 +1042,6 @@ local function factory(core, opts)
     return esp
 end
 
-
 local ICONS = (function()
 return {
     Aim = { [12] = "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAACG0lEQVR42k2SW0hTcQCHf/9ztjl2kca2OBBuCdHbRlozqEZTEryQuqCLQRZtIBsJQxOitxMRdiFGSOxBEJQSYiDEmkPaYEQFCcOpaZPCkoZuaOlWu5x5zr8Hu31P3+P38BEADAAJwH6v0+lzNjpa9hkMJkgi0hsbq5MvY5HHoZAfwGcADGEIgUaptI0OXh85c6rJKmYygFpFURYAgLAGAyZDL+auPBp2/yiVZgDAHBzoX6DRCJ32XUtajEZ+5eH90sqdWyWLUc9PD/YnaTxKg57eBQBmuOx2P306RqNXLycBmAEoxi+eT4x3n0sAUAAwR/u8SfpklLoO1/kR8/amivxNSceyPAANyzAAwAHgfrtGx8r54r3bUqynOyXjVMoalpWRtx73wLvFD6d7YvE2OcOsA0BFkrix9tZww4HagywI4Vi2RibkciiXi0A2C7FSBgBQUPxBLOSB9TUIyioIP/NAsLM9lfG4JC2wm0TIv6Rd12jlVXzW55WeOY6nmInZ+SlWpSLDzY4uAHqRUsXdRnt46FhDWKRUAUAfONvZRYtFMrH8aYpd2t5eqpbE5gtHbZZabXXT4tf03ktH6p06SMbE5hYz1NHGt3JGa+DV6/eBjyt9hCEAQ2G7UW8d6ag7ZN0qC1Do9XSnUAAVBKKuCHg+Oz/3YPmLW9opzpD/1zip1/lOmE0tezRqEyQR33L51TfptUh88/vfNX4BSF7c3s1BpPUAAAAASUVORK5CYII=", [16] = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAADfUlEQVR42l2TXUybVRjH/+ect62NrWWhKYFO0a7FdTPjYzACI7SUwpAxxsW6yM10W7LOGy8wwFjUeKVZQ0hMtmANfhCNKCxzZvEGCbjEOViLsS5UiZuOktlSCpZhKS8v7zleFD/iL3kun4/8/nkIchBGqVA5ZwC8R+vqOuoqyiutZvMecI6HqeX734Zmw1/NzFwHMMEoVVXOCQBB/tNs8ZaV9fadfqnTU1ZaiMe0AJMAWQa0WiCbxeT0TPzt4Y9HJubmLjFCkqoQhFFCwIWwnG1sfHfoQvcZ5+4i49zt22vBkc9jTnO+KbMY4wMfDt8zU0jVh2vN7RXlNavxuD0cW5yihGTgcrkkl9PZn/7sEyGGh0Tg+LE7AFoB+FPBKzw1EOAA/ABaA8fb74hroyL9flC47PZ+FyABgHfqYm9CfPqRCDQ3hgCUMkKQbzK5b5w5tXLj9KmVfJPJzSgBgNJA65GQ+PKqmHr5XAKAFy379g3y9y6L6PmzaYC1aCjFqM/HAGgANO+UZtTnYxpGAaAleuHVNH+nX7Q88/Qg9diKq8hGBqOh2SU91GKFaDwnx8YIAIUA4wQYB6CcHBsjiko8eqB49LvpJcIIPNbCKsmq19ug1eF8Q73tnLfhymwksnbi61udW6o8XpG7At8TKFrKPFc72kYOlthNlFABDuxmxCZty1mIRBxKbAFUq4O6peTUqPgXAQAS1Edr4LEHUCUNhE4DZUsB3qypDovXe0S30zGvA/WDMQ927P4PCWAeHeDvOVwzLy52iTf27w3TyXu/hlJZGUccjgIZfEHifNKX27kjkTUD0PgAIVExKQMLR59zFiz9nsA3qZUQAHg/aGpIbLzWI14psedipBSPM+YefL5p5XJ97YpJp/snxh53fejPvi4RrCpPgDEvcwGxm6lVS4XFXOspP1DEH60fnEkuP1SEsHW76k6Y1G39UHR+WggUdLldA/7K8qqfIhG8Ff0l+GwmM8QWAZ6Q5R9iiaTdmWd0th2qtB6yFrU9QdmBkqeezMtuysJgMO7tafK82F5stf0c+RED0fkvbi0l+xYJ1gkAQgkEF7A4DYbeFxy2zmqHvXCX0QBuysP2xgY0chap5RRCvz2IX4svj9xdXb1EgSQHCPn7nXeGMADe/UZjh9NkrNyl0+0BgD82N+/PZ7Lhu+n164A6QQlULkAAiL8AyuJ3xddfYSEAAAAASUVORK5CYII=", [20] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAFGElEQVR42nWVa0yTZxiG7+/QrwcolIK0UMdGOYu4GcBgnbKEBRURfiCaOLY45wyYGSNxf7ZslTm3hTlNlqk4ZpwTXDrN/ohaSXQylTkNcx6n0JYqtHJqKRa+ln6Hdz+oB5bs+fXmTZ47z/vkuu+XwvOiABCGpiHJcjKAUvPctJL5WZmFqfqELBAC75iv747T0ePyeK4C6GJoekSS5We9eFGMAlBbW8sAWF1lsdhOffN1v+/s6RDpvkzIzRuE/NlNyB9XiO/MqdCpLz7vryoqsgFYXVsLhno+EKioGDHNnase8nq3tDRur3931cpMWqkAHg3gbr9byMrPZ/FkAn0er5ifYVYgPR1yIIAjv5x01B8+0mI0Gg94PJ4QIYSCFaCtVivLsWyjfVfTMOk6T8QfDspt72/sXZqbe0gfF98xYWuXJg7tl/Tx8R1LszMPtW3a2Cv+fEwmVy4Se+O2YY7jGq2lpawVoMHQNABUtDZsdhJ7Bwl8tSu8wbL4LIBKAOosg2Gn8NNhIny3j2QZUnYCUAOo3FBUeDZw8Nsw6TxDWtetdQKoYKiZxyetfG2BTbS1kenm3WJdUaEdQAHHMGAoCtoYbeO1rQ389a0NvDZG28hQFDiGAYCCulcL7NNHvhfF1oNkZU6WDUASANR0bN/6kBxtJe1VqxwAKjiGBgBFdMdGjUazQ6PR7gBgjN4poqIV7WtrHOTkcXJ6/bqHAGpYs15vWZKaaoz0PiB7/7pxHkCnKMkAIEQJGOJ5fg9mlyBKEgB07r3UfX6NpcRseSnVaNbpLWyB0VioYyjunsMlDASemMz6pI/dfCiI8FQ7gGEANIkyRs1MJwMwgFO9ZY6L1Q74/SZHf784LzGBK0jQFrKpai6bxGqRmZuj6MvOrqCBVf/cvskv7+yiAzy/59MZIQIAVoD6DICO494+t76mKS8jQyPzU0RlTKFIwI9Uls1mZUEENTIEweWEIMtQMjSk6QgABv9bLAvJNwpAghAKgRUi4ADIRAY7EJjolaYjKbf8AaH6wqVOrVp93T3JB+VIuB0AmmY89cwFADDO88eWnLsovxIbqw0Gg8UdG+vKF9KUYiAU7mVvjY719I+PLzabUhVGJee57ffvpgDxhXlk6vn5qV+HSSSy1+X3swsMhv0ZiUms896dyJ2pUA89GAp1d91/MGQwmah30tPKAJSzNDULGxXL7VCpNLOwYWfQKt9UsqhMLwnU74PeoUeBYDcAJFkS9TbnB5uJY8smsTwp0Q6gQEFToCkKMSzbeKKmmm8vW8bHcFwjTVFQRMFenZtrd3/0oXi3agV5PSXFBiCJpimMdfv8R1sudLk0sVqmqXLFG8uTE5sFmVTKhKh1SmVcpsmkTo+PU+uUyjiZELUgSZVVeXnNOytXvCG5XcyPff2uy49HjtIUxhgC0NZSuJr/DtIJkxMLi7Oz4y3z8jJSGKZ4bHIqdygYzK3Oy8mcGB0l7b0OPi/ZuGRb2bL690qKFykeudlf7z0Y+dLp3veJKBy/OCu+ALWX5bY0pJvqqxfMz0xLexkj09NwDo8KOfnz2NDjxxicnBLTExMU+kgEbkcf7INeR4vb22KMhA94gBCJ5urTgCVrAOYEmIqFOm3dmylzFuUbDcY5Op2KVqkgCwLkcAjDPn/4vm986LdA8FrPiK+tFtKZk4AURYtQ//0C6BlvJQNMaaJGWWJSKgsTWCYLFIWAKPV5I2LP6OTUVUDqooER+YVeAPgXQcU5H9zGNl8AAAAASUVORK5CYII=" },
@@ -1117,15 +1081,12 @@ return {
 }
 end)()
 
--- ── Syllinse loader integration (start / buildUI) ─────────────────────────────────────────────────────
--- Shared state comes from library.lua (module #1) as getgenv().__nxLoader.
 local M = { Defaults = function() return deepCopy(DEFAULT_CONFIG) end }
 
 local function createESP(nx, config)
     return factory(nx.core, { Icons = ICONS, Glow = GLOW, Config = config })
 end
 
--- font, size, outline and palette are cached by ESP: changing them replaces only the ESP object
 local function rebuildESP(nx)
     if nx.stopped then return end
     local running = nx.esp:IsRunning()
@@ -1168,7 +1129,6 @@ function M.buildUI(ctx)
             H.slider(s, "Max Zombies", "Zombies.Max", 5, 100, 0, "Only the nearest ones are drawn.")
         end)
 
-        -- one card per target class: its own box, labels and colors (zombies carry no weapons or gear)
         local BOX_STYLES = { "Corners", "Full", "Off" }
         local function classCard(title, key, armed)
             local c = H.card("Visuals", title)
@@ -1236,7 +1196,7 @@ function M.buildUI(ctx)
         H.color(s, "Captive Color", "Colors.Neutral")
 
         H.head(s, "States")
-        H.toggle(s, "Reload Timer", "ReloadTimer", "Ring and countdown around the reload icon of enemies.")
+        H.toggle(s, "Reload Timer", "ReloadTimer", "Loading bar and seconds left next to the reload icon of enemies.")
 
         H.head(s, "Text")
         H.slider(s, "Text Size", "TextSize", 8, 24, 0, nil, nil, rebuild)

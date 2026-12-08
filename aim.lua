@@ -120,7 +120,6 @@ local function factory(core, opts)
             if m < 1e-4 then nx[i], ny[i] = 0, 1 else nx[i], ny[i] = -dy / m, dx / m end
         end
     end
-    -- tracers follow the chosen palette; the guide line toward the target is always rainbow
     local function boltColor(u, now, hue, sat, tracer)
         if tracer and cfg.TracerStyle == "SOLID" then return cfg.TracerColor end
         if tracer and cfg.TracerStyle == "GRADIENT" then return cfg.TracerColor:Lerp(cfg.TracerColor2, u) end
@@ -756,7 +755,6 @@ local function factory(core, opts)
         end
         return uid
     end)
-    -- Silent Aim part of a local shot: solves the redirect (sets shotCF) and returns the shot's log entry
     local function aimedShot(self)
         local cf = originalMuzzle(self)
         local point
@@ -773,13 +771,11 @@ local function factory(core, opts)
         end)
         return entry
     end
-    -- the shot state is cleared even when the game's Discharge errors, then the error is rethrown
     local function endShot(ok, ...)
         inside, shotCF, activeEntry = false, nil, nil
         if not ok then error((...), 0) end
         return ...
     end
-    -- every local shot is tracked (tracers, hit marker); only the redirect needs Silent Aim to be on
     scope:Patch(class, "Discharge", function(self, ...)
         if self ~= core.Inventory:GetFirearm() then return originalDischarge(self, ...) end
         shotCF = nil
@@ -791,7 +787,6 @@ local function factory(core, opts)
         inside = true
         return endShot(pcall(originalDischarge, self, ...))
     end)
-    -- hit sound: a small round-robin pool, so overlapping hits do not cut each other off and no Sound is created per hit
     local soundPool, soundCursor, soundAt = {}, 0, -1
     local soundParent = game:GetService("SoundService")
     local function playHitSound()
@@ -826,7 +821,6 @@ local function factory(core, opts)
                 if part and part:GetAttribute("ActorUID") ~= nil then
                     hitCursor = hitCursor % 8 + 1
                     hits[hitCursor] = { pos = position, at = now, head = part.Name == "Head", seed = math.random() * 50 }
-                    -- one sound per volley: shotgun pellets land within a few milliseconds of each other
                     if cfg.HitSound and now - soundAt >= 0.045 then
                         soundAt = now
                         playHitSound()
@@ -1123,8 +1117,6 @@ local function factory(core, opts)
     return api
 end
 
--- Gun Mods: client-side firearm tweaks (recoil, spread, sway, fire rate, equip delay, ADS speed, fire mode).
--- Percent settings are the share of the original value that is kept: 0 = removed, 100 = vanilla.
 local gun = (function()
     local SEMI, FULL, BURST = 1, 2, 3
 
@@ -1158,7 +1150,6 @@ local gun = (function()
         local replicator = core.Modules:Need("FirearmInventoryReplicator")
         local viewmodels = core.Modules:Need("ViewmodelService")
 
-        -- Recoil: every shot pushes the viewmodel/camera spring once; the push is scaled per axis
         local impulse
         impulse = scope:Patch(recoiler, "Impulse", function(self, drag, kick, push)
             if not cfg.Recoil.On then return impulse(self, drag, kick, push) end
@@ -1166,10 +1157,6 @@ local gun = (function()
             return impulse(self, drag, kick * vertical, Vector2.new(push.X * horizontal, push.Y * vertical))
         end)
 
-        -- Spread and fire rate live in the trigger handler: it reads Tune.RPM once when the trigger is pulled and runs
-        -- the whole burst or hold inside that call, and every pellet inside it reads caliber.Spread. Both tables are
-        -- shared weapon config, so scaling views are installed for the length of the call instead of editing them.
-        -- (The trigger is patched instead of Discharge, which Silent Aim owns.)
         local isView = setmetatable({}, { __mode = "k" })
         local spreadViews, rateViews = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
         local function spreadView(caliber)
@@ -1215,7 +1202,6 @@ local gun = (function()
             return result
         end)
 
-        -- Equip delay: Equip blocks the first shot for Tune.Equip_Delay (1 s by default) through the weapon's _next
         local equip
         equip = scope:Patch(firearm, "Equip", function(self)
             local result = equip(self)
@@ -1223,7 +1209,6 @@ local gun = (function()
             return result
         end)
 
-        -- Fire mode: semi and burst weapons behave as full auto (bolt actions keep their cycle)
         local firemode
         firemode = scope:Patch(firearm, "_getFiremode", function(self)
             local mode = firemode(self)
@@ -1231,7 +1216,6 @@ local gun = (function()
             return mode
         end)
 
-        -- ADS speed: both numbers the game derives from the sight and weapon weight are scaled
         local adsSpeed
         adsSpeed = scope:Patch(replicator, "getADSSpeed", function(sight, tune)
             local rate, factor = adsSpeed(sight, tune)
@@ -1239,8 +1223,6 @@ local gun = (function()
             return rate * cfg.QuickAds.Speed, factor * cfg.QuickAds.Speed
         end)
 
-        -- Sway: the viewmodel lags behind the camera through _swaySpring. Its output rotation is the only thing the
-        -- viewmodel reads from it, so a stand-in that blends that rotation with identity keeps the game code untouched.
         local original = setmetatable({}, { __mode = "k" })
         local function swayStandIn(spring)
             local position = { ToCFrame = function() return identity:Lerp(spring.Position:ToCFrame(), cfg.Sway.Amount / 100) end }
@@ -1278,8 +1260,6 @@ local gun = (function()
     return { Defaults = defaults, new = new }
 end)()
 
--- ── Syllinse loader integration (start / buildUI) ─────────────────────────────────────────────────────
--- Shared state comes from library.lua (module #1) as getgenv().__nxLoader.
 local M = { Defaults = defaults, Gun = gun }
 
 function M.start()
@@ -1290,7 +1270,6 @@ function M.start()
     end)
 end
 
--- enum looks go through Look(); everything else is a live config leaf
 local LOOK = { Hit = true, TargetFx = true, TargetAnim = true, Muzzle = true }
 
 function M.buildUI(ctx)
@@ -1375,7 +1354,6 @@ function M.buildUI(ctx)
         G.key(s, "NoEquipDelay.On")
         G.finish()
 
-        -- built last so the cards sit below ESP and chams in Visuals; both work with Silent Aim off
         nx.late[#nx.late + 1] = function()
             local t = H.card("Visuals", "Bullet Tracers")
             H.toggle(t, "Enabled", "Tracers")

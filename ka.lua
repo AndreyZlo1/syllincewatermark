@@ -351,7 +351,6 @@ local function killAuraDefaults()
     }
 end
 
--- AUTO attacks the first class of this list that has a target in reach, nearest first inside the class
 local ORDERS = {
     NEAREST = { player = 1, npc = 1, zombie = 1 },
     PLAYERS = { player = 1, npc = 2, zombie = 3 },
@@ -757,8 +756,6 @@ local function killAura(core, opts)
     return cfg, stats
 end
 
--- ── Syllinse loader integration (start / buildUI) ─────────────────────────────────────────────────────
--- Shared state comes from library.lua (module #1) as getgenv().__nxLoader.
 local M = { Defaults = killAuraDefaults }
 M.Visual = setmetatable({ Defaults = visualDefaults }, { __call = function(_, ...) return visual(...) end })
 
@@ -775,7 +772,6 @@ function M.buildUI(ctx)
     nx.whenReady(function()
         local H = nx.ui(ctx, "ka", function() return nx.ka end)
 
-        -- { config value, shown label } rows -> dropdown options and the codec between them
         local function labelled(rows)
             local byLabel, byValue = {}, {}
             for _, row in rows do byLabel[row[2]], byValue[row[1]] = row[1], row[2] end
@@ -806,7 +802,6 @@ function M.buildUI(ctx)
         H.choice(s, "Priority", "Order", labels(ORDER_LABELS), "Auto mode only.", nil, labelled(ORDER_LABELS))
         H.slider(s, "Assist FOV", "AssistFov", 10, 360, 0, "Assist mode only.", "°")
 
-        -- cards alternate between the two columns: Kill Aura / Hit Registration / Target Visual / Melee Mods
         s = H.card("KillAura", "Hit Registration")
         H.toggle(s, "Melee Aim", "Steer", "Your swing hits the target in reach, wherever you look.")
         H.toggle(s, "Instant Hit", "Force", "Sends the hit right after the swing instead of waiting for contact.")
@@ -837,7 +832,6 @@ function M.buildUI(ctx)
             H.slider(s, "Display Range Bonus", "FocusExtra", 0, 10, 1, "Shows targets slightly beyond reach.", " st")
         end)
 
-        -- Melee Mods live in the Gun Mods tab; library.lua builds late cards after every module's own cards
         s = H.card("GunMods", "Melee Mods")
         H.main(s, "MeleeMods")
         H.slider(s, "Swing Speed", "SwingSpeed", 0.5, 5, 2, nil, "x")

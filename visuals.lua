@@ -585,8 +585,6 @@ local function factory(core, opts)
     return api
 end
 
--- ── Syllinse loader integration (start / buildUI) ─────────────────────────────────────────────────────
--- Shared state comes from library.lua (module #1) as getgenv().__nxLoader.
 local M = { Defaults = defaults }
 
 function M.start()
@@ -600,7 +598,6 @@ function M.buildUI(ctx)
         local H = nx.ui(ctx, "vis", function() return nx.vis:Config() end, function(path, value) nx.vis:Set(path, value) end)
         local materials = H.materials()
 
-        -- Misc: World (left) and Lighting (right); Auto Lockpick from library.lua lands under World
         local s = H.card("Misc", "World")
         H.override(s, "Clock Time", "Time", 12, { switch = "Enabled", lo = 0, hi = 24, prec = 1 }, "Locks the time of day to this hour.")
         H.head(s, "Fog")
