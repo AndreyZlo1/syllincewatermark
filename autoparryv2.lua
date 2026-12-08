@@ -10,7 +10,7 @@ local _C = {}
 local _D = {}
 
 local Config = {
-	Version       = "A69",
+	Version       = "A71",
 	WindupTiming  = true,
 	WindupAimEarly = 0.025,
 	HitTurnDeg    = 60,
@@ -2323,6 +2323,8 @@ local function kindFromName(nm)
 		or l:find("guard", 1, true) or l:find("parry", 1, true) then
 		return nil
 	end
+	-- A71: промах граба (Dragon) и вторая часть связки (Lethwei@awakened, уже в M2MultiHitDelays) не новые атаки
+	if l == "m2miss" or l == "m2part2" then return nil end
 	if nm:match("M2") then return "M2" end
 	if nm:match("M1") then return "M1" end
 	if l:find("crit", 1, true) or l:find("momentum", 1, true) then return "M2" end
@@ -2362,7 +2364,7 @@ local function indexAllAnims()
 						local lname     = child.Name:lower()
 						local defensive = looksDefensive(child.Name)
 						local reaction  = (lname:find("ehit") or lname:find("success")
-							or lname:find("blockhit")) ~= nil
+							or lname:find("blockhit") or lname == "m2miss") ~= nil
 						local benignMove = (lname == "idle" or lname == "walk" or lname == "run"
 							or lname:find("dash")) ~= nil
 						local kind = nil
@@ -4960,6 +4962,7 @@ function State.ap.fireM2(model, why, variant)
 	local hrp = model and model:FindFirstChild("HumanoidRootPart")
 	if not hrp then return false end
 	ap.snapTo(hrp)
+	State.autoSwingAt = os.clock()
 	local c = localChar()
 	if State.blocking or (c and c:GetAttribute("Blocking") == true) then
 		State.blocking, State.holdUntil = false, 0
@@ -5170,6 +5173,7 @@ function State.ap.fireM1(model, why, priority, dropGuard)
 	local hrp = model and model:FindFirstChild("HumanoidRootPart")
 	if not hrp then return false end
 	ap.snapTo(hrp)
+	State.autoSwingAt = now
 	ap.nextM1At = now
 		local swung = false
 		local useFast = ap.fireOK and (Config.AP_ForceNativeM1 == false)
@@ -5398,19 +5402,17 @@ function State.ap.step(now)
 	me:SetAttribute("Blocking", nil)
 	local hrp = tgt:FindFirstChild("HumanoidRootPart")
 	if hrp then ap.snapTo(hrp) end
-	ap.getM1()
-	local swung = false
-	if ap.fireOK then
-		swung = ap.fireM1Custom(me, tgt, nil, true, true, true) == true
-	end
+	-- A70: custom-fire не взводится (у trySwing после апдейта другие апвалью), а запасного пути здесь не было,
+	-- и добивание молчало. fireM1 бьёт родным trySwing, при выключенном SwingPrediction через M1.Hold.
+	local swung = ap.fireM1(tgt, "punish", true, true) == true
 	if swung then
 		ap.punishTgt = nil
 		if Config.DeepDiag then
-			diagPush("PUNISH-FIRE t=%.2f custom", now)
+			diagPush("PUNISH-FIRE t=%.2f %s", now, ap.fireOK and "custom" or "native")
 		end
 	elseif Config.DeepDiag and (now - (ap.punishWaitLog or 0)) > 0.20 then
 		ap.punishWaitLog = now
-		diagPush("PUNISH-FAIL t=%.2f custom fireOK=%s", now, tostring(ap.fireOK))
+		diagPush("PUNISH-FAIL t=%.2f swing refused", now)
 	end
 end
 
@@ -5530,58 +5532,60 @@ _C.planDual = function(cluster, now, ifLat, ifDur)
 		if not seen then distinct = distinct + 1 end
 	end
 	if distinct < 2 then return end
+	-- A71: раньше додж требовал накрыть ВЕСЬ кластер (до 0.9с вперёд), иначе «парри самого раннего» ещё и стирал додж
+	-- на остальных. Теперь смотрим только на удары, попадающие в одни i-frames с первым; более поздние планирует общий цикл.
 	local first = cluster[1]
-	local last = cluster[n]
-	local spread = last.contactAbs - first.contactAbs
 	local iframe = math.max(ifDur or 0.30, 0.05)
-	local canCover = spread <= (iframe - 0.04)
+	local k, other = 1, nil
+	for i = 2, n do
+		local th = cluster[i]
+		if th.contactAbs - first.contactAbs > iframe - 0.04 then break end
+		k = i
+		if th.attackerModel ~= first.attackerModel and not other then other = th end
+	end
+	if not other then return end
+
+	-- Одно нажатие берёт оба только если удары почти одновременны и оба врага перед нами (замер: блок работает спереди).
+	local parryCover = math.max((GameData.perfectWindow or Config.PerfectWindow or 0.125) - (Config.PerfectMin or 0.05), 0.04)
+	local me = localHRP()
+	local sameSide = false
+	if me and first.attackerHRP and other.attackerHRP then
+		local a = (_C.freshState(first.attackerModel, first.attackerHRP).Position - me.Position) * Vector3.new(1, 0, 1)
+		local b = (_C.freshState(other.attackerModel, other.attackerHRP).Position - me.Position) * Vector3.new(1, 0, 1)
+		sameSide = a.Magnitude > 0.1 and b.Magnitude > 0.1 and a.Unit:Dot(b.Unit) > 0
+	end
+	if sameSide and cluster[k].contactAbs - first.contactAbs <= parryCover and not isMustDodge(first) then
+		V93.dualStrat, V93.dualParry = "PARRY", first
+		for i = 1, k do
+			cluster[i].plannedDodge, cluster[i].plannedParry = nil, true
+		end
+		return
+	end
+
 	local dodgeOk = Config.AutoDodge ~= false and dodgeReady() and canDodgeNow() and not counterPreemptsDodge(now)
-	if canCover and dodgeOk then
-		local fireLo = last.contactAbs - ifLat - iframe
-		local fireHi = first.contactAbs - ifLat
-		if now <= fireHi then
-			V93.dualStrat = "IFRAME_CLUSTER"
-			V93.dualSuppress = true
-			if now >= fireLo then V93.dualFire = true end
-			for i = 1, n do
-				cluster[i].plannedParry = nil
-				if V93.dualFire then
-					cluster[i].plannedDodge = true
-					cluster[i].planStamp = now
-				end
-			end
-			if Config.TraceDiag then
-				diagPush("PLAN t=%.2f IFRAME_CLUSTER (%d угроз): додж на оба, spread=%.0fms fire=[%+.0f,%+.0f]ms",
-					now, n, spread * 1000, (fireLo - now) * 1000, (fireHi - now) * 1000)
-			end
-			return
+	local fireHi = first.contactAbs - ifLat
+	if not dodgeOk or now > fireHi then
+		if not first.dualNoLogged then
+			first.dualNoLogged = true
+			diagPush("DUAL-NO-DODGE t=%.2f %s+%s ready=%s can=%s/%s late=%s", now, tostring(first.name), tostring(other.name),
+				tostring(dodgeReady()), tostring((canDodgeNow())), tostring(select(2, canDodgeNow())), tostring(now > fireHi))
+		end
+		return
+	end
+	-- Жмём поздно (за 60мс до крайнего срока), чтобы хвост i-frames накрыл следующие удары.
+	local fireAt = math.max(cluster[k].contactAbs - ifLat - iframe, fireHi - 0.06)
+	V93.dualStrat = "IFRAME_CLUSTER"
+	V93.dualSuppress = true
+	V93.dualFire = now >= fireAt
+	for i = 1, k do
+		cluster[i].plannedParry = nil
+		if V93.dualFire then
+			cluster[i].plannedDodge, cluster[i].planStamp = true, now
 		end
 	end
-	local earliest = nil
-	for i = 1, n do
-		local th = cluster[i]
-		if th and not isMustDodge(th) and not th.pressed and not th.dodged then
-			earliest = th
-			break
-		end
-	end
-	V93.dualStrat = "PARRY"
-	V93.dualParry = earliest
-	V93.dualSuppress = false
-	for i = 1, n do
-		local th = cluster[i]
-		th.plannedDodge = nil
-		th.plannedParry = (th == earliest) or nil
-	end
-	if Config.TraceDiag and (not V93.planLogAt or now - V93.planLogAt > 0.3) then
-		V93.planLogAt = now
-		diagPush("PLAN t=%.2f PARRY-EARLIEST (%d угроз): парри %s %s(+%.0fms), второй не в одном окне spread=%.0fms dodge=%s",
-			now, n,
-			earliest and tostring(earliest.name) or "?",
-			earliest and tostring(earliest.kind) or "?",
-			earliest and (earliest.contactAbs - now) * 1000 or 0,
-			spread * 1000,
-			(canCover and not dodgeOk) and "not-ready" or "narrow")
+	if V93.dualFire then
+		diagPush("DUAL-DODGE t=%.2f %s+%s ударов=%d sameSide=%s first=%+.0fms", now, tostring(first.name), tostring(other.name),
+			k, tostring(sameSide), (first.contactAbs - now) * 1000)
 	end
 end
 
@@ -8329,7 +8333,44 @@ local function outcomeTypeMatches(recType, kind)
 	return false
 end
 
+-- A71 LOW-IQ: когда мы последний раз были в состоянии, где AP ничего не может.
+_C.selfLog = {}
+_C.sampleSelf = function(now)
+	LPH_ATTRIBUTES(VM(NONE))
+	local c = localChar()
+	if not c then return end
+	local stun = c:GetAttribute("Stunned") or c:GetAttribute("CantAnything") or c:GetAttribute("Ragdoll")
+		or c:GetAttribute("Downed") or c:GetAttribute("GuardBroken")
+	local attack = (c:GetAttribute("CombatAttacking") or c:GetAttribute("M1") or c:GetAttribute("M2"))
+		and now - (State.autoSwingAt or 0) > 1.2
+	local cooldown = c:GetAttribute("BlockCooldown")
+	local unequip = not c:GetAttribute("Equip")
+	local log = _C.selfLog
+	if stun or attack or cooldown or unequip then
+		table.insert(log, { t = now, stun = stun, attack = attack, cooldown = cooldown, unequip = unequip })
+	end
+	while log[1] and now - log[1].t > 1.5 do table.remove(log, 1) end
+end
+_C.classifyHit = function(attacker, eventClock)
+	LPH_ATTRIBUTES(VM(NONE))
+	-- верхняя граница -150мс: стан от самого этого удара приходит вместе с исходом и причиной не является
+	local function was(k)
+		for _, e in _C.selfLog do
+			if e[k] and eventClock - e.t < 0.7 and eventClock - e.t > 0.15 then return true end
+		end
+		return false
+	end
+	local cause = was("unequip") and "кулаки-убраны" or was("attack") and "сам-атаковал"
+		or was("stun") and "в-стане" or was("cooldown") and "парри-на-кулдауне" or nil
+	State.hitsSeen = (State.hitsSeen or 0) + 1
+	if not cause then return end
+	State.lowIq = State.lowIq or {}
+	State.lowIq[cause] = (State.lowIq[cause] or 0) + 1
+	diagPush("LOW-IQ t=%.2f %s причина=%s", eventClock, tostring(attacker), cause)
+end
+
 local function onOutcome(attacker, result, kind, eventClock)
+	if result == "LATE" or result == "GUARDBREAK" then _C.classifyHit(attacker, eventClock) end
 	LPH_ATTRIBUTES(VM(NONE))
 	local q = Pending[attacker]
 	local rec, looseRec, followUp
@@ -10039,6 +10080,7 @@ end
 RunService.Heartbeat:Connect(function(hbDt)
 	LPH_ATTRIBUTES(VM(NONE))
 	frameHandler(hbDt, "Heartbeat")
+	_C.sampleSelf(os.clock())
 end)
 
 local function summary()
@@ -10066,7 +10108,17 @@ local function summary()
 			end
 		end
 	end
+	-- A71: если половина пропущенных ударов прилетела, когда AP не мог действовать, помечаем лог сразу в первой строке
+	local lowN, lowParts = 0, {}
+	for cause, n in State.lowIq or {} do
+		lowN += n
+		table.insert(lowParts, cause .. "=" .. n)
+	end
+	local seen = State.hitsSeen or 0
+	local lowIqHead = string.format("%shits while AP could not act: %d/%d  %s",
+		(lowN >= 3 and lowN * 2 >= seen) and "!!! LOW-IQ-DEBUG !!!  " or "", lowN, seen, table.concat(lowParts, " "))
 	return table.concat({
+		lowIqHead,
 		string.format("===== AUTOPARRY %s DIAG =====  (dumped %s UTC)", tostring(Config.Version or "?"), os.date("!%Y-%m-%d %H:%M:%S")),
 		string.format("player=%s  ping=%.0fms(raw) %.0fms(med) %.0fms(gnpEma) jit=%.0fms jumps>20ms=%d  uplink=%.0fms  mode=%s  autoface=%s", LocalPlayer.Name, getPingRaw()*1000, getPing()*1000, (V93.gnpEma or 0)*1000, (V93.gnpJit or 0)*1000, V93.gnpJumps or 0, uplink()*1000, Config.Mode, tostring(Config.AutoFace)),
 		string.format("scheduler: phase=%s src=%s fps=%.1f frame=%.1fms peak=%.1fms lookahead=%.1fms step=%.1fms lowFps=%s", tostring(V93.schedulerPhase or "?"), tostring(V93.schedulerSource or "?"), 1 / math.max(V93.frameDt or 1/60, 1/480),
