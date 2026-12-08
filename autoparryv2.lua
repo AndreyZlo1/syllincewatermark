@@ -10,7 +10,7 @@ local _C = {}
 local _D = {}
 
 local Config = {
-	Version       = "A76",
+	Version       = "A77",
 	WindupTiming  = true,
 	WindupAimEarly = 0.025,
 	HitTurnDeg    = 60,
@@ -11541,16 +11541,20 @@ return function(_Lib, _Core)
 		-- A76: Emote Shortcut. Запоминаем последнюю эмоцию, выбранную в игровом колесе, и играем её по кейбинду
 		-- (на мобиле кнопку открывает «+» в строке кейбинда). Walk не берём: это походка, а не эмоция.
 		do
-			local module = ReplicatedStorage:FindFirstChild("Shared")
-			module = module and module:FindFirstChild("Services")
-			module = module and module:FindFirstChild("EmoteService")
-			module = module and module:FindFirstChild("EmoteServiceClient")
+			-- A77: игра выносит Shared.Services из дерева (родитель nil), по пути модуль не найти, берём из загруженных.
+			-- Секцию создаём всегда: раньше при неудаче она молча не появлялась.
+			local misc = ctx.tabs.Misc:Section({ Side = "Right" })
+			misc:Header({ Name = "Emote Shortcut" })
+			local label = misc:SubLabel({ Text = "Last emote: none yet. Play one from the game wheel first." })
+			local module
+			for _, m in getloadedmodules() do
+				if m.Name == "EmoteServiceClient" then module = m break end
+			end
 			local ok, emotes = false, nil
 			if module then ok, emotes = _C.asGame(require, module) end
-			if ok and type(emotes) == "table" and type(emotes.RequestPlay) == "function" then
-				local misc = ctx.tabs.Misc:Section({ Side = "Right" })
-				misc:Header({ Name = "Emote Shortcut" })
-				local label = misc:SubLabel({ Text = "Last emote: none yet. Play one from the game wheel first." })
+			if not (ok and type(emotes) == "table" and type(emotes.RequestPlay) == "function") then
+				label:UpdateName("Emote service not found. Rejoin and load the script again.")
+			else
 				local play = emotes.RequestPlay
 				-- поле на синглтоне: колесо игры зовёт EmoteServiceClient:RequestPlay и попадает сюда
 				emotes.RequestPlay = function(self, name, option, ...)
