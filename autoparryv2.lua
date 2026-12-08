@@ -10,7 +10,7 @@ local _C = {}
 local _D = {}
 
 local Config = {
-	Version       = "A75",
+	Version       = "A76",
 	WindupTiming  = true,
 	WindupAimEarly = 0.025,
 	HitTurnDeg    = 60,
@@ -11537,6 +11537,45 @@ return function(_Lib, _Core)
 		boolToggle(dbDiag, "Copy", "Diag Copy",
 			function() return copyDiag end,
 			function(v) copyDiag = v end)
+
+		-- A76: Emote Shortcut. Запоминаем последнюю эмоцию, выбранную в игровом колесе, и играем её по кейбинду
+		-- (на мобиле кнопку открывает «+» в строке кейбинда). Walk не берём: это походка, а не эмоция.
+		do
+			local module = ReplicatedStorage:FindFirstChild("Shared")
+			module = module and module:FindFirstChild("Services")
+			module = module and module:FindFirstChild("EmoteService")
+			module = module and module:FindFirstChild("EmoteServiceClient")
+			local ok, emotes = false, nil
+			if module then ok, emotes = _C.asGame(require, module) end
+			if ok and type(emotes) == "table" and type(emotes.RequestPlay) == "function" then
+				local misc = ctx.tabs.Misc:Section({ Side = "Right" })
+				misc:Header({ Name = "Emote Shortcut" })
+				local label = misc:SubLabel({ Text = "Last emote: none yet. Play one from the game wheel first." })
+				local play = emotes.RequestPlay
+				-- поле на синглтоне: колесо игры зовёт EmoteServiceClient:RequestPlay и попадает сюда
+				emotes.RequestPlay = function(self, name, option, ...)
+					local played = play(self, name, option, ...)
+					if played and name ~= "Walk" then
+						_C.lastEmote = { name = name, option = option }
+						local shown = (option and option ~= "") and (name .. " / " .. option) or name
+						task.defer(function() pcall(label.UpdateName, label, "Last emote: " .. shown) end)
+					end
+					return played
+				end
+				ctx.keybind(misc, {
+					Name = "Play last emote",
+					Flag = ctx.flag("EmoteShortcut_KB"),
+					Toggle = function()
+						local last = _C.lastEmote
+						if not last then
+							notify("Emote Shortcut", "Play an emote from the game wheel first")
+							return
+						end
+						_C.asGame(emotes.RequestPlay, emotes, last.name, last.option)
+					end,
+				})
+			end
+		end
 
 		task.defer(function() uiReady = true end)
 	end
