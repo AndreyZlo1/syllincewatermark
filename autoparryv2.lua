@@ -10,7 +10,7 @@ local _C = {}
 local _D = {}
 
 local Config = {
-	Version       = "A73",
+	Version       = "A74",
 	WindupTiming  = true,
 	WindupAimEarly = 0.025,
 	HitTurnDeg    = 60,
@@ -2561,6 +2561,7 @@ local resolveInfo = function(id, model)
 		else
 			variant = (legacy and legacy.v) or nil
 		end
+		if not _C.hasM2Variants(cfgKey) then variant = nil end
 	end
 	local sprint = false
 	if kind == "M2" then
@@ -5503,6 +5504,26 @@ local function canDodgeNow(force)
 	return true, nil
 end
 
+-- A74: граб, а доджа нет — раньше не делали вообще ничего. Если конфиг прямо говорит, что захват не ломает гард
+-- (M2GrabAttemptGuardbreak=false), пробуем парри: хуже не будет. Берётся ли захват парри, в игре ещё не проверено.
+_C.grabParryFallback = function(th)
+	LPH_ATTRIBUTES(VM(NONE))
+	if th.kind ~= "M2" or th.coveredByDodge or (State.dodgeTxn and State.dodgeTxn.pending) then return false end
+	local get = GameData.cfg and GameData.cfg.GetStyleConfig
+	local sc = get and get(th.cfgKey or th.styleKey)
+	if not (sc and sc.M2GrabAttemptGuardbreak == false) then return false end
+	return not (Config.AutoDodge ~= false and dodgeReady() and canDodgeNow())
+end
+
+-- A74: у @awakened/@aerial нет вариантов базового стиля: клип Ali@awakened тоже называется "M2" и получал
+-- вариант Left обычного Ali (0.53с вместо 0.633с).
+_C.hasM2Variants = function(cfgKey)
+	LPH_ATTRIBUTES(VM(NONE))
+	if type(cfgKey) ~= "string" or not cfgKey:find("@", 1, true) then return true end
+	local get = GameData.cfg and GameData.cfg.GetStyleM2Variants
+	return not get or type(get(cfgKey)) == "table"
+end
+
 _C.widenCluster = function(cluster, now)
 	LPH_ATTRIBUTES(VM(NONE))
 	local n = #cluster
@@ -5687,7 +5708,7 @@ end
 local refreshContact = function(th)
 	LPH_ATTRIBUTES(VM(NONE))
 	local now = os.clock()
-	if th.kind == "M2" and not th.variantLocked and th.attackerModel then
+	if th.kind == "M2" and not th.variantLocked and th.attackerModel and _C.hasM2Variants(th.cfgKey) then
 		local clipVar = (_D.ALI_M2_BY_ID and th.id and _D.ALI_M2_BY_ID[th.id])
 			or GameData.m2VariantId(th.style, th.animName)
 		if clipVar then
@@ -7333,7 +7354,7 @@ local schedulerStep = function(now)
 								take = false
 							end
 						end
-						if take and isMustDodge(th) then
+						if take and isMustDodge(th) and not _C.grabParryFallback(th) then
 							take = false
 						end
 						if take then
@@ -7935,7 +7956,7 @@ local schedulerStep = function(now)
 	if wantBlock and counterBusyNow() and wantBlock.kind ~= "M2" then
 		wantBlock = nil
 	end
-	if wantBlock and isMustDodge(wantBlock) then
+	if wantBlock and isMustDodge(wantBlock) and not _C.grabParryFallback(wantBlock) then
 		wantBlock = nil
 	end
 	if V93.dualSuppress then
@@ -8375,6 +8396,10 @@ _C.classifyHit = function(attacker, eventClock)
 	end
 	local cause = was("unequip") and "кулаки-убраны" or was("attack") and "сам-атаковал"
 		or was("stun") and "в-стане" or was("cooldown") and "парри-на-кулдауне" or nil
+	-- A74: продолжение той же связки/захвата — не отдельный удар (иначе «в стане» набивается нашим же пропуском)
+	local prev = _C.lastHitBy
+	_C.lastHitBy = { who = attacker, t = eventClock }
+	if prev and prev.who == attacker and eventClock - prev.t < 0.6 then return end
 	State.hitsSeen = (State.hitsSeen or 0) + 1
 	if not cause then return end
 	State.lowIq = State.lowIq or {}
