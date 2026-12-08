@@ -10,7 +10,7 @@ local _C = {}
 local _D = {}
 
 local Config = {
-	Version       = "A74",
+	Version       = "A75",
 	WindupTiming  = true,
 	WindupAimEarly = 0.025,
 	HitTurnDeg    = 60,
@@ -5439,9 +5439,9 @@ local function dodgeReady()
 	local c = localChar()
 	if (os.clock() - State.lastDodge) < Config.DodgeMinSpacing then return false end
 	if c then
+		-- A75: кулдаун = только IFRAMECD (ставит сервер и на ручной додж). EvasiveCooldownRemaining сервер часто не снимает
+		-- (замер: висит 1.5 после конца кулдауна), игра читает его лишь при IFRAMECD; мы считали додж занятым навсегда.
 		if c:GetAttribute("IFRAMECD") == true then return false end
-		local remG = c:GetAttribute("EvasiveCooldownRemaining")
-		if type(remG) == "number" and remG > 0 then return false end
 	end
 	local since = os.clock() - State.lastDodge
 	if evasiveGranted() then
