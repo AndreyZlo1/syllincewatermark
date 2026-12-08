@@ -10,8 +10,11 @@ local _C = {}
 local _D = {}
 
 local Config = {
-	Version       = "A67",
+	Version       = "A69",
 	WindupTiming  = true,
+	WindupAimEarly = 0.025,
+	HitTurnDeg    = 60,
+	HitMargin     = 1.75,
 	Enabled       = false,
 	Mode          = "Perfect",
 	SpecConsumeWindow = 0.45, -- A46: баф скорости (Jin ElectricWind/Zanshin) снимается на старте удара; помним снятое значение столько секунд
@@ -418,6 +421,7 @@ local Config = {
 	VizRingTilt   = 0.7,
 	RotationMethod = "LookAt",
 	AimLockLerp    = 0.35,
+	FaceFreshLead  = 0.1, -- экстраполяция свежего Chrono-снапшота при развороте, с
 	VizHitbox     = true,
 	VizRestrict   = true,
 	VizRingSpeed  = 1.0,
@@ -1193,7 +1197,7 @@ local computeMultiFaceGoal = function()
 	local n = 0
 	for _, th in ipairs(Threats) do
 		if aimedAtMe(th) and th.attackerHRP and th.attackerHRP.Parent then
-			local to = th.attackerHRP.Position - mePos
+			local to = _C.freshState(th.attackerModel, th.attackerHRP).Position - mePos
 			local d = Vector3.new(to.X, 0, to.Z)
 			local dist = d.Magnitude
 			if dist > 0.05 then
@@ -1243,7 +1247,7 @@ local snapLookAtThreat = function(th)
 	local myHRP = localHRP()
 	local a = th and th.attackerHRP
 	if not myHRP or not a or not a.Parent then return end
-	local dir = flatDirTo(myHRP.Position, a.Position)
+	local dir = flatDirTo(myHRP.Position, _C.freshState(th.attackerModel, a).Position)
 	if not dir then return end
 	myHRP.CFrame = CFrame.lookAt(myHRP.Position, myHRP.Position + dir)
 end
@@ -1867,113 +1871,32 @@ _C.wrapAng = function(a)
 	return a
 end
 
-_C.predictM1 = function(th, aHRP, myPos, now, forward, bsz)
+_C.chronoEnt = setmetatable({}, { __mode = "k" })
+_C.chronoLatest = function(snap)
 	LPH_ATTRIBUTES(VM(NONE))
-	local aPos = aHRP.Position
-	local look = aHRP.CFrame.LookVector
-	local lx, lz = look.X, look.Z
-	local ln = math.sqrt(lx * lx + lz * lz)
-	if ln < 0.05 then th.predDone = false; return nil end
-	local yaw = math.atan2(lx, lz)
-
-	-- кольцо замеров yaw (последние ~0.16с) -> угловая скорость
-	local yT, yY = th.pyT, th.pyY
-	if not yT then yT, yY = {}, {}; th.pyT, th.pyY = yT, yY end
-	local n = #yT
-	if n == 0 or now - yT[n] >= 0.008 then
-		n = n + 1; yT[n] = now; yY[n] = yaw
-		while n > 2 and now - yT[1] > 0.16 do
-			table.remove(yT, 1); table.remove(yY, 1); n = n - 1
+	if not snap or snap.count == 0 then return nil end
+	return snap.cache[(snap.head + snap.count - 2) % 30 + 1]
+end
+_C.chronoScan = function()
+	LPH_ATTRIBUTES(VM(NONE))
+	_C.chronoScanAt = os.clock()
+	table.clear(_C.chronoEnt)
+	for _, e in filtergc("table", { Keys = { "snapshot", "model" } }, false) do
+		local model, snap = rawget(e, "model"), rawget(e, "snapshot")
+		if model and snap then
+			local new, old = _C.chronoLatest(snap), _C.chronoLatest(_C.chronoEnt[model])
+			if new and (not old or new.t > old.t) then _C.chronoEnt[model] = snap end
 		end
 	end
-	local w = th.predW or 0
-	local known = false
-	local dtW = now - yT[1]
-	if n >= 2 and dtW >= 0.03 then
-		local raw = _C.wrapAng(yaw - yY[1]) / dtW
-		local cap = Config.PredOmegaCap or 14
-		if raw > cap then raw = cap elseif raw < -cap then raw = -cap end
-		w = th.predW and (th.predW * 0.4 + raw * 0.6) or raw
-		known = true
+end
+_C.freshState = function(model, hrp)
+	LPH_ATTRIBUTES(VM(NONE))
+	local s = model and _C.chronoLatest(_C.chronoEnt[model])
+	if s and (s.value.Position - hrp.Position).Magnitude < 12 then
+		return s.value, s.velocity or hrp.AssemblyLinearVelocity, true
 	end
-	th.predW = w
-
-	local remain = (th.contactAbs or now) - now
-	if remain < 0 then remain = 0 end
-	local span = remain + (th.replicaAge or 0)
-	if span > 0.6 then span = 0.6 end
-	local H = Config.PredLead or 0.05
-	if H > span then H = span end
-	local yawP = yaw + w * H
-	local U = (Config.PredSigma0 or 0.20) + (Config.PredSigmaRate or 1.4) * span
-		+ math.abs(w) * math.max(0, span - H) + (known and 0 or (Config.PredUnknownU or 0.35))
-	if U > 3.1416 then U = 3.1416 end
-
-	local ax, az = aPos.X, aPos.Z
-	local carry = Config.PredVelCarry or 0
-	if carry > 0 then
-		local av = aHRP.AssemblyLinearVelocity
-		if av then
-			local tc = math.min(remain, 0.3) * carry
-			ax, az = ax + av.X * tc, az + av.Z * tc
-		end
-	end
-	local dx, dz = myPos.X - ax, myPos.Z - az
-	local Draw = math.sqrt(dx * dx + dz * dz)
-	local D = Draw
-	-- закрытие дистанции за время до удара (бег друг на друга, шаг вперёд): без него теряются попадания с D 8-11
-	local cc = th.closeVel or 0
-	if cc > 0 then
-		local capC = Config.PredCloseCap or 14
-		if cc > capC then cc = capC end
-		D = D - cc * span * (Config.PredCloseCarry or 1.5)
-		if D < 0 then D = 0 end
-	end
-	local bearing = math.atan2(dx, dz)
-
-	local F = math.max(2.5, forward - (Config.PredFwdTrim or 0.4))
-	local R = bsz.X * 0.5 + (Config.PredPad or 3.0)
-	local diff = math.abs(_C.wrapAng(yawP - bearing))
-	local hit, miss
-	local gamma = 0
-	if D <= 0.3 then
-		hit, gamma = true, 3.141592653589793
-	elseif D > F + R then
-		hit, miss = false, "far"
-	else
-		local arg = (D * D + F * F - R * R) / (2 * D * F)
-		if arg <= -1 then gamma = 3.141592653589793
-		elseif arg >= 1 then gamma = 0
-		else gamma = math.acos(arg) end
-		hit = diff <= gamma + U
-		if not hit then miss = "away" end
-	end
-	local margin = (gamma + U) - diff
-	if (not hit) and miss == "away" and th.predHit and margin > -(Config.PredHyst or 0.12) then
-		hit, miss = true, nil
-	end
-
-	-- поля, которые читают старые потребители (PRESS-GEOM, latch, TURN-IN)
-	local faceCos = (Draw > 0.05) and ((lx * dx + lz * dz) / (ln * Draw)) or 1
-	if faceCos > 1 then faceCos = 1 elseif faceCos < -1 then faceCos = -1 end
-	local ang = math.acos(faceCos)
-	local pa, pat = th.pAng, th.pAngT
-	if pa and pat and now - pat > 1e-3 and now - pat < 0.5 then
-		local r = (pa - ang) / (now - pat)
-		th.angClose = th.angClose and (th.angClose * 0.5 + r * 0.5) or r
-	end
-	th.pAng, th.pAngT = ang, now
-	th.geomFaceToMe, th.geomAngToMe, th.geomDist2d = faceCos, math.deg(ang), Draw
-	th.predDone, th.predHit, th.predMiss = true, hit, miss
-	th.predBreak = (not hit) and (miss == "far" or margin < -(Config.PredStickyBreak or 0.15))
-
-	if Config.TraceDiag and th.predLogHit ~= hit then
-		th.predLogHit = hit
-		diagTrace("PRED t=%.3f %s M1 s%d %s remain=%+.0fms D=%.1f F=%.1f R=%.1f gamma=%.0f diff=%.0f U=%.0f w=%+.1f margin=%+.0f%s",
-			now, tostring(th.name), th.strike or 1, hit and "HIT" or ("MISS/" .. tostring(miss)), remain * 1000, D, F, R,
-			math.deg(gamma), math.deg(diff), math.deg(U), w, math.deg(margin), known and "" or " (no-history)")
-	end
-	return hit
+	if model and filtergc and os.clock() - (_C.chronoScanAt or 0) > 2 then _C.chronoScan() end
+	return hrp.CFrame, hrp.AssemblyLinearVelocity
 end
 
 local willHitMe = function(th)
@@ -1989,327 +1912,64 @@ local willHitMe = function(th)
 		th.recognitionSource = "no-hrp"
 		return whmSet(th, false)
 	end
-	local aPos, myPos = aHRP.Position, myHRP.Position
-	local now0 = os.clock()
-	local remain0 = (th.contactAbs or now0) - now0
-	local dxEarly, dzEarly = myPos.X - aPos.X, myPos.Z - aPos.Z
-	local dist2dEarly = math.sqrt(dxEarly * dxEarly + dzEarly * dzEarly)
-	local velToMeEarly = planarClosing(aHRP, myHRP, th)
-	local maxYd = Config.MaxHeightDiff or 8
-	local yOk = math.abs(myPos.Y - aPos.Y) <= maxYd
-	if th.kind == "M2" and yOk then
-		local cap = Config.M2Range or Config.Range or 18
-		if th.styleKey == "cqc" then cap = math.max(cap, 30) end
-		if dist2dEarly <= cap then
-			if dist2dEarly > 9 then
-				local look = aHRP.CFrame.LookVector
-				local toMeX, toMeZ = dxEarly, dzEarly
-				local distL = math.sqrt(toMeX * toMeX + toMeZ * toMeZ)
-				if distL > 0.05 then toMeX, toMeZ = toMeX / distL, toMeZ / distL end
-				local faceToMe = look.X * toMeX + look.Z * toMeZ
-				local velOk = velToMeEarly >= 3
-				if faceToMe < -0.34 and not velOk and not th.m2RangeLatch then
-					th.recognitionSource = "m2-offaxis"
-					th.geomDist2d = dist2dEarly
-					return whmSet(th, false)
-				end
-				if faceToMe >= -0.34 then th.m2RangeLatch = true end
-				if velOk then th.m2RangeLatch = true end
-			end
-			th.recognitionSource = "m2-range"
-			th.geomDist2d = dist2dEarly
-			th.offTarget = nil
-			th.trustedHit = true
-			return whmSet(th, true)
-		end
-	end
-	local ovH = (th.kind == "M1") and 0.16 or 0.28
-	if dist2dEarly <= 9 or velToMeEarly >= 7 then
-		ovH = 0.38
-	end
-	local gt
-	if th.serverHitbox or (th.group and th.group.serverHitbox) or remain0 <= ovH then
-		gt = realHitboxHitsMe(th.name, th)
-	end
-	if not yOk then
-		if gt ~= true then
-			th.recognitionSource = "y-diff"
-			th.offTarget = true
-			return whmSet(th, false)
-		end
-	end
-
-	if gt == true then
-		th.trustedHit = true
-		th.recognitionSource = "server-overlap"
+	local now = os.clock()
+	local remain = math.max((th.contactAbs or now) - now, 0)
+	if (th.serverHitbox or (th.group and th.group.serverHitbox) or remain <= 0.16)
+		and realHitboxHitsMe(th.name, th) == true then
+		th.trustedHit, th.offTarget, th.recognitionSource = true, nil, "server-overlap"
+		th.predDone, th.predHit, th.predMiss, th.predBreak = true, true, nil, false
 		return whmSet(th, true)
 	end
-	if gt == false then
-		th.recognitionSource = "server-pending"
-	end
 
-	local _, forward, predA, rawLook = hitboxGeom(th)
-	if not predA or not rawLook then
-		if th.kind == "M2" and dist2dEarly <= (Config.Range or 18) then
-			th.recognitionSource = "m2-no-look"
-			th.geomDist2d = dist2dEarly
-			th.offTarget = nil
-			return whmSet(th, true)
-		end
-		th.recognitionSource = th.recognitionSource or "geom-nil"
-		return whmSet(th, false)
-	end
-	local now = now0
-	local tHit = math.clamp((th.contactAbs or now) - now, 0, 0.6)
-	local look, origin = rawLook, aPos
-	local mode = "High"
-	origin = Vector3.new(predA.X, aPos.Y, predA.Z)
-	local bsz, bsrc = _C.boxSize(th.name, th.kind, th.styleKey or string.lower(tostring(th.style or "")), th.sprintLocked, th.attackerModel)
-	th.geomSizeSrc = bsrc
-	local myAt = myPos
-	-- A29: сервер проверяет хитбокс против НАШЕЙ позиции в момент удара, а наша позиция на сервере
-	-- отстаёт на uplink. До удара (в серверном кадре) = remain; значит видна позиция через remain−uplink.
-	-- Своя скорость известна точно — уход/подход агрессивного игрока учитывается здесь.
-	do
-		local myV = myHRP.AssemblyLinearVelocity
-		local hz = math.clamp(remain0 + (th.replicaAge or 0), 0, Config.SelfLeadCap or 0.30)
-		if myV and hz > 0 then
-			myAt = Vector3.new(myPos.X + myV.X * hz, myPos.Y, myPos.Z + myV.Z * hz)
-		end
-	end
-	local halfW = bsz.X * 0.5
-		+ (Config.HighSlack or 0.35)
-		+ localTorsoHalf()
-	local halfH = bsz.Y * 0.5 + 2.5 + localHeightYBudget()
-	local halfD = bsz.Z * 0.5
-	if math.abs(myAt.Y - origin.Y) > halfH then
-		th.recognitionSource = "y-diff"
-		return whmSet(th, false)
-	end
-	local ox, oz = myAt.X - origin.X, myAt.Z - origin.Z
-	local depth = ox * look.X + oz * look.Z
-	local side = math.abs(ox * (-look.Z) + oz * look.X)
-	th.geomDepth, th.geomSide = depth, side
-	th.geomForward, th.geomHalfD, th.geomHalfW = forward, halfD, halfW
-	th.geomTHit, th.geomOrigin, th.geomVictim, th.geomLook = tHit, origin, myAt, look
+	local acf, avel = _C.freshState(th.attackerModel, aHRP)
+	local lead = math.min(0.35 * (remain + (th.replicaAge or timingOneWay())), 0.2)
+	local ax, az = acf.X + avel.X * lead, acf.Z + avel.Z * lead
+	local mine = math.clamp(remain - uplink(), 0, 0.3)
+	local myVel, myLook, myPos = myHRP.AssemblyLinearVelocity, myHRP.CFrame.LookVector, myHRP.Position
+	local px = myPos.X + myVel.X * mine + myLook.X * 0.6
+	local pz = myPos.Z + myVel.Z * mine + myLook.Z * 0.6
+	local dx, dz = px - ax, pz - az
+	local dist = math.sqrt(dx * dx + dz * dz)
 
-	local hit
-	local predDone = false
-	th.predDone = false
-	if th.kind == "M1" and Config.PredictHit ~= false then
-		local ph = _C.predictM1(th, aHRP, myPos, now, forward, bsz)
-		if ph ~= nil then hit, predDone = ph, true end
-	end
-	if mode == "High" and not predDone then
-		local dist2d = math.sqrt(ox * ox + oz * oz)
-		local coreReach = forward + halfD
-		local toMeX, toMeZ = ox, oz
-		if dist2d > 0.05 then toMeX, toMeZ = ox / dist2d, oz / dist2d else toMeX, toMeZ = look.X, look.Z end
-		local faceToMe = look.X * toMeX + look.Z * toMeZ
-		th.geomFaceToMe = faceToMe
+	local look = acf.LookVector
+	local yaw = math.atan2(look.X, look.Z)
+	local off = _C.wrapAng(math.atan2(dx, dz) - yaw)
+	local budget = math.rad(Config.HitTurnDeg)
+	local aim = yaw + math.clamp(off, -budget, budget)
+	local lx, lz = math.sin(aim), math.cos(aim)
 
-		local velMin = Config.ApproachVelMin or 0.5
-		local velToMe = planarClosing(aHRP, myHRP, th)
-		th.closeVel = velToMe
-		local dtc = (th.contactAbs or now) - now
-		local approachAllow = 0
-		if velToMe > velMin and dtc > 0 and dtc <= (Config.MaxWait or 1.2) then
-			approachAllow = math.clamp(velToMe * dtc, 0, Config.HighApproachCap or 10.0)
-		end
-		local approaching = velToMe > velMin
-		local reach = coreReach + (Config.HighReachPad or 2.0)
-		th.geomApproach = approachAllow
+	local _, forward = hitboxGeom(th)
+	local key = th.cfgKey or th.styleKey
+	local base = styleForward(key, th.kind) or (th.kind == "M2" and Config.M2Forward or Config.M1Forward)
+	local reachExt = math.max((forward or base) - base, 0)
+	local size = _C.boxSize(th.name, th.kind, th.styleKey, th.sprintLocked, th.attackerModel)
+	local halfW, halfD = size.X * 0.5, size.Z * 0.5 + reachExt * 0.5
+	local center = base + reachExt * 0.5
+	local depth = dx * lx + dz * lz
+	local side = math.abs(dx * -lz + dz * lx)
+	local gapD = math.max(math.abs(depth - center) - halfD, 0)
+	local gapS = math.max(side - halfW, 0)
+	local gap = math.sqrt(gapD * gapD + gapS * gapS)
+	local limit = 2.25 + Config.HitMargin + (th.predHit and 0.4 or 0)
+	local yOk = math.abs(myPos.Y - acf.Y) <= size.Y * 0.5 + 3
+	local hit = yOk and gap <= limit
+	if th.kind == "M2" and th.styleKey == "cqc" then hit = yOk and dist <= 30 end
 
-		local angToMe = math.acos(math.clamp(faceToMe, -1, 1))
-		do
-			local pa, pt = th.angPrev, th.angPrevT
-			if pa and pt then
-				local dtA = now - pt
-				if dtA > 1e-3 and dtA < 0.5 then
-					local r = (pa - angToMe) / dtA
-					th.angClose = th.angClose and (th.angClose * 0.5 + r * 0.5) or r
-				end
-			end
-			th.angPrev, th.angPrevT = angToMe, now
-		end
-		local behind = depth < -1.0 and dist2d > 2.2
-		local faceExemptCore = (not behind) and ((dist2d <= (halfD + halfW))
-			or (th.serverProven and dist2d <= coreReach))
-		local faceOk, faceAllowDeg
-		if faceExemptCore then
-			faceOk, faceAllowDeg = true, 180
-		else
-			local angNeed = angToMe - math.atan2(halfW, math.max(dist2d, 0.5))
-			if angNeed < 0 then angNeed = 0 end
-			local tRem   = math.clamp((th.contactAbs or now) - now, 0, 0.4)
-			local wClose = math.clamp(th.angClose or 0, 0, Config.TurnRateRad or 6.0)
-			local budget = wClose * tRem + math.rad(Config.TurnSnapDeg or 35)
-			local hardMax = math.rad(Config.FaceHardDeg or 100)
-			faceOk = (angNeed <= budget) and (angToMe <= hardMax)
-			faceAllowDeg = math.deg(math.atan2(halfW, math.max(dist2d, 0.5)) + budget)
-		end
-		-- A29: drag. Хитбокс ставит сервер по CFrame атакующего В МОМЕНТ удара, а разворот у игрока
-		-- мгновенный (shift-lock/камера). Значит до появления хитбокса взгляд атакующего — не
-		-- ограничение: в пределах досягаемости удар может прилететь в нас при любом face.
-		-- Отсев промахов — по дистанции (с предсказанием обеих позиций), а не по конусу взгляда.
-		if not faceOk and Config.DragAware ~= false and (th.kind == "M1" or th.kind == "M2") then
-			if dist2d <= coreReach + (Config.DragReachPad or 1.0) then
-				faceOk, faceAllowDeg = true, 180
-			end
-		end
-		th.geomFaceAllow  = faceAllowDeg
-		th.geomAngToMe    = math.deg(angToMe)
-		local reachEff = reach + approachAllow
-		if th.serverProven then
-			local dtc = (th.contactAbs or now) - now
-			if dtc <= (Config.ProvenReachWindow or 0.18) then
-				local provenPad = Config.ProvenReachPad or 2.0
-				reachEff = math.max(reachEff, coreReach + provenPad)
-			end
-		end
-		th.geomReachEff = reachEff
-		th.geomDist2d   = dist2d
-		local rangeCap = Config.Range or 18
-		if th.kind == "M2" then
-			if th.styleKey == "cqc" then
-				rangeCap = math.max(rangeCap, 30)
-			end
-		end
-		if reachEff > rangeCap then
-			reachEff = rangeCap
-			th.geomReachEff = reachEff
-		end
-		hit = (dist2d <= reachEff) and faceOk
-		if not hit and approaching and dist2d <= rangeCap then
-			local gap = math.max(0, dist2d - coreReach)
-			local eta = gap / math.max(velToMe, 0.05)
-			local slack = Config.ClosingEtaSlack or 0.12
-			if eta <= math.max(dtc, 0) + slack then
-				local faceDashOk = faceOk
-					or (angToMe <= math.rad((Config.FaceHardDeg or 100) + (Config.ClosingFacePadDeg or 45)))
-				if faceDashOk then
-					hit, faceOk = true, true
-					th.recognitionSource = "closing-eta"
-				end
-			end
-		end
-		if not hit and dist2d <= reachEff and (th.kind == "M2" or th.kind == "SKILL") then
-			local pad = math.rad(Config.HeavyFacePadDeg or 40)
-			if angToMe <= math.rad(Config.FaceHardDeg or 100) + pad then
-				hit, faceOk = true, true
-			end
-		end
-		local lookAway = (not faceOk) and (angToMe > math.rad(90))
-		if not lookAway then
-			if not hit and th.serverProven and attackerAnimThrottled(th) then
-				hit = true
-				th.recognitionSource = "anim-throttled"
-			end
-			if not hit and th.serverProven and th.kind == "M2" and dist2d <= 8 then
-				hit = true
-				th.recognitionSource = "m2-close"
-			end
-			if not hit and th.serverProven then
-				local dtcA = (th.contactAbs or now) - now
-				if dist2d <= 12
-				   and (th.closeVel or 0) > (Config.ApproachVelMin or 0.5)
-				   and dtcA > -0.02 and dtcA <= 0.45 then
-					hit = true
-					th.recognitionSource = "approach-predict"
-				end
-			end
-		elseif not hit then
-			th.recognitionSource = "look-away"
-		end
-	end
-
-	if not hit and th.kind == "M2" then
-		local d2 = th.geomDist2d
-		if type(d2) ~= "number" then
-			d2 = math.sqrt(ox * ox + oz * oz)
-		end
-		local cap = Config.M2Range or Config.Range or 18
-		if th.styleKey == "cqc" then cap = math.max(cap, 30) end
-		if type(d2) == "number" and d2 <= cap then
-			if d2 > 9 and th.geomFaceToMe ~= nil and th.geomFaceToMe < -0.34
-				and (th.closeVel or 0) < 3 and not th.m2RangeLatch then
-				th.recognitionSource = "m2-offaxis-late"
-				th.offTarget = true
-			else
-				hit = true
-				th.offTarget = nil
-				th.recognitionSource = "m2-in-range"
-			end
-		end
-	end
-
-	if hit and th.serverProven then
-		th.geomStickyUntil = math.max(th.geomStickyUntil or 0,
-			(th.contactAbs or now) + (Config.HoldAfter or 0.12) + 0.05)
-		th.geomStickySource = th.recognitionSource or "predicted-overlap"
-	elseif not hit and th.serverProven and not th.predBreak and (th.geomStickyUntil or 0) >= now then
-		local d2       = math.sqrt(ox * ox + oz * oz)
-		local approaching = (th.closeVel or 0) > (Config.ApproachVelMin or 0.5)
-		local reachPad = forward + halfD + (Config.HighReachPad or 2.0)
-		local reason = (d2 > reachPad) and "OUT-OF-REACH" or "BACK-FACING"
-		local revive = true
-		if Config.StickyStrict ~= false then
-			if attackerAnimThrottled(th) then
-				revive = true
-			elseif reason == "OUT-OF-REACH" then
-				revive = d2 <= math.min(reachPad, Config.Range or 18)
-			elseif reason == "BACK-FACING" then
-				revive = d2 <= (forward + halfD + 1.5)
-			end
-		end
-		if revive then
-			hit = true
-			th.recognitionSource = "geom-sticky/" .. reason
-		else
-			th.recognitionSource = "sticky-dropped/" .. reason
-		end
-		if Config.TraceDiag and (not th.geomStickyLogAt or now - th.geomStickyLogAt > 0.10) then
-			th.geomStickyLogAt = now
-			diagTrace("GEOM-STICKY t=%.3f %s %s s%d veto=%s revive=%s source=%s contactIn=%+.0fms stickyLeft=%.0fms dist=%.1f reach=%.1f face=%.2f", now, tostring(th.name), tostring(th.kind), th.strike or 1, reason,
-					tostring(revive), tostring(th.geomStickySource or "?"), ((th.contactAbs or now)-now)*1000,
-					((th.geomStickyUntil or now)-now)*1000, d2, reachPad, th.geomFaceToMe or 0)
-		end
-	end
-
-	th.trustedHit = hit
-	if th.recognitionSource and (th.recognitionSource:sub(1, 12) == "geom-sticky/"
-		or th.recognitionSource:sub(1, 15) == "sticky-dropped/") then
-	elseif gt == false and not hit then
-		th.recognitionSource = "server-pending+predicted-miss"
-	else
-		th.recognitionSource = hit and "predicted-overlap" or (th.predMiss and ("pred-miss/" .. th.predMiss) or "predicted-miss")
-	end
-	if not hit then th.offTarget = true end
-	if not hit and Config.DeepDiag and not th.geomRejLogged then
+	th.geomDist2d = dist
+	th.geomDepth, th.geomSide, th.geomForward, th.geomHalfD, th.geomHalfW = depth, side, center, halfD, halfW
+	th.geomFaceToMe = dist > 0.05 and (look.X * dx + look.Z * dz) / dist or 1
+	th.geomAngToMe = math.abs(math.deg(off))
+	th.trustedHit, th.offTarget = hit, (not hit) or nil
+	th.predDone, th.predHit, th.predMiss = true, hit, (not hit) and (yOk and "box" or "y") or nil
+	th.predBreak = not hit and gap > limit + 1.5
+	th.recognitionSource = hit and "box-hit" or ("box-miss/" .. th.predMiss)
+	if not hit and Config.DeepDiag and not th.geomRejLogged and remain <= 0.25 then
 		th.geomRejLogged = true
-		local dist2d = math.sqrt(ox * ox + oz * oz)
-		local reachD = forward + halfD + (Config.HighReachPad or 2.0)
-		local f2m = th.geomFaceToMe
-		if f2m == nil then
-			f2m = 1
-			if dist2d > 0.05 then f2m = (look.X * ox + look.Z * oz) / dist2d end
-		end
-			local appr = th.geomApproach or 0
-			local reachEff = th.geomReachEff or (reachD + appr)
-			if Config.TraceDiag then
-			diagTrace("GEOM-REJECT t=%.3f %s %s(%s) c%s v%s mode=%s dt=%+.0fms | dist2d=%.2f reachEff=%.2f (fwd=%.2f step=%.2f halfD=%.2f appr=%.2f) %s | угол=%.0f° допуск=%.0f° закрытие=%.1fрад/с %s | depth=%.2f side=%.2f/%.2f", now, tostring(th.name), tostring(th.kind), tostring(th.style),
-				tostring(th.combo or "?"), tostring(th.variant or "-"), tostring(mode),
-				((th.contactAbs or now) - now) * 1000,
-				dist2d, reachEff, forward - (th.geomStep or 0), th.geomStep or 0, halfD, appr,
-				(dist2d > reachEff) and "OUT-OF-REACH" or "reach-ok",
-				th.geomAngToMe or math.deg(math.acos(math.clamp(f2m, -1, 1))),
-				th.geomFaceAllow or 0, th.angClose or 0,
-				((th.geomAngToMe or 999) > (th.geomFaceAllow or 0)) and "NOT-AIMED-AT-ME" or "aim-ok",
-				depth, side, halfW)
-			end
-		end
-		return whmSet(th, hit)
+		diagPush("GEOM-REJECT t=%.3f %s %s dt=%+.0fms dist=%.1f gap=%.1f/%.1f ang=%.0f depth=%.1f side=%.1f", now, tostring(th.name),
+			tostring(th.kind), remain * 1000, dist, gap, limit, th.geomAngToMe, depth, side)
 	end
+	return whmSet(th, hit)
+end
 
 function _C.nextCombo(attacker)
 	LPH_ATTRIBUTES(VM(NONE))
@@ -5620,9 +5280,9 @@ State.ap.windupSnap = function(now)
 	end
 	if not (a and b) then return end
 	if (a.contactAbs or 0) <= tx.hitAt + 0.04 and (b.contactAbs or 0) <= tx.hitAt + 0.04 then return end
-	local pa = a.attackerHRP.Position
-	local pb = b.attackerHRP.Position
-	local flat = (Vector3.new(pa.X, 0, pa.Z) - Vector3.new(pb.X, 0, pb.Z)).Magnitude
+	local pa = _C.freshState(a.attackerModel, a.attackerHRP).Position
+	local pb = _C.freshState(b.attackerModel, b.attackerHRP).Position
+	local flat =(Vector3.new(pa.X, 0, pa.Z) - Vector3.new(pb.X, 0, pb.Z)).Magnitude
 	local toA = Vector3.new(pa.X - myH.Position.X, 0, pa.Z - myH.Position.Z)
 	local toB = Vector3.new(pb.X - myH.Position.X, 0, pb.Z - myH.Position.Z)
 	if toA.Magnitude < 0.2 or toB.Magnitude < 0.2 then return end
@@ -7459,101 +7119,7 @@ local schedulerStep = function(now)
 					tostring(threatens), tostring(th.recognitionSource or "none"),
 					th.geomDist2d or -1)
 			end
-			if not threatens and th.kind == "M2" then
-				local dM2 = th.geomDist2d
-				if type(dM2) ~= "number" then
-					local meR, aR = localHRP(), th.attackerHRP
-					if meR and aR and aR.Parent then
-						local dx, dz = meR.Position.X - aR.Position.X, meR.Position.Z - aR.Position.Z
-						dM2 = math.sqrt(dx * dx + dz * dz)
-						th.geomDist2d = dM2
-					end
-				end
-				local capM2 = Config.Range or 18
-				if th.styleKey == "cqc" then capM2 = math.max(capM2, 30) end
-				if type(dM2) == "number" and dM2 <= capM2 then
-					local face = th.geomFaceToMe
-					local turning = (th.angClose or 0) > 0.6
-					if not (face ~= nil and face < -0.15 and not turning and dM2 > 2.2)
-						and not (th.recognitionSource == "m2-offaxis"
-						or th.recognitionSource == "m2-offaxis-late") then
-						threatens = true
-						th.offTarget = nil
-						th.recognitionSource = th.recognitionSource or "m2-in-range"
-					end
-				end
-			end
 			th.velLead = velLead(th.attackerHRP, th)
-			if th.trackPlaying and not th.predDone and not th.srvContactAbs and (th.geomFaceToMe or 1) < 0.2
-				and (th.geomDist2d or 99) <= (Config.Range or 18)
-				and (th.angClose or 0) > 0.5 then
-				local need = math.max(0, math.rad(th.geomAngToMe or 90) - math.rad(55))
-				local eta = need / th.angClose
-				if eta < 0.35 and (th.geomFaceToMe or -1) > -0.4 then
-					local late = now + eta
-					if late > (th.contactAbs or 0) then
-						th.contactAbs = late
-						if not th.turnLogged then
-							th.turnLogged = true
-							diagPush("TURN-IN t=%.2f %s %s face=%.2f eta=%.0fms → жмём на доворот, не на маркер",
-								now, tostring(th.name), tostring(th.kind), th.geomFaceToMe or 0, eta * 1000)
-						end
-					end
-					threatens = true
-					th.offTarget = nil
-				end
-			end
-			if not threatens and th.serverProven and th.everThreatened
-			   and (th.contactAbs - now) > 0.08 then
-				local latchOk = true
-				local latchWhy = nil
-				local hbConfirmed = (th.provenBy == "hitbox") or (th.hbOverlapClock ~= nil)
-					or (th.group ~= nil and th.serverProven and Config.LatchTrustMultiHit ~= false)
-				local src = tostring(th.recognitionSource or "")
-				local closeCore = (th.geomDist2d or 99)
-					<= ((th.geomHalfD or 2) + (th.geomHalfW or 3) + 2)
-				if src:find("OUT-OF-REACH", 1, true) or src:find("y-diff", 1, true) or src:find("pred-miss/", 1, true) then
-					latchOk, latchWhy = false, "LIVE-MISS"
-				end
-				if latchOk and (th.geomDist2d or 0) > (Config.Range or 18) then
-					latchOk, latchWhy = false, "OUT-OF-RANGE"
-				end
-				if latchOk and not hbConfirmed and Config.LatchStrict ~= false then
-						local skipStrict = closeCore or (th.serverProven and (attackerAnimThrottled(th)
-							or ((th.contactAbs - now) <= (Config.ProvenReachWindow or 0.18))))
-						if not skipStrict then
-						local ang, allow = th.geomAngToMe, th.geomFaceAllow
-						if ang and allow and ang > allow then
-							latchOk, latchWhy = false, "NOT-AIMED-AT-ME"
-						end
-					local side, halfW = th.geomSide, th.geomHalfW
-					if latchOk and side and halfW
-						and side > halfW + (Config.LatchSidePad or 4.0) then
-						latchOk, latchWhy = false, "OFF-AXIS"
-					end
-						end
-				end
-				if latchOk then
-					threatens = true
-					if not th.geomLatched then th.geomLatchSince = now end
-					th.geomLatched = true
-					if Config.Debug and not th.geomLatchLogged then
-						th.geomLatchLogged = true
-						diagPush("GEOM-LATCH t=%.3f %s %s s%d proven-swing un-threatened by live geometry → HELD"
-							.. " | contactIn=%+.0fms src=%s", now, tostring(th.name), tostring(th.kind), th.strike or 1,
-								(th.contactAbs - now) * 1000, tostring(th.recognitionSource or "?"))
-					end
-				else
-					th.offTarget = true
-					if Config.Debug and not th.latchDropLogged then
-						th.latchDropLogged = true
-						diagPush("LATCH-DROP t=%.3f %s %s s%d → чужой удар (%s): face=%.2f side=%.1f/%.1f contactIn=%+.0fms",
-							now, tostring(th.name), tostring(th.kind), th.strike or 1, tostring(latchWhy),
-							th.geomFaceToMe or 0, th.geomSide or 0, th.geomHalfW or 0,
-							(th.contactAbs - now) * 1000)
-					end
-				end
-			end
 			th.threatens = threatens
 			if threatens and not th.firstThreatClock then
 				th.firstThreatClock = now
@@ -7609,6 +7175,7 @@ local schedulerStep = function(now)
 						-- trueContact = contactAbs + replicaAge (хитбокс приходит через hitTL после детекта, пинг тут не нужен)
 						gap = math.clamp(V93.pbLat + (Config.PbAim or 0.103) - (th.replicaAge or 0) - timingOneWay(), 0.02, 0.30)
 					end
+					if th.srvContactAbs then gap = gap + Config.WindupAimEarly end
 					lead = gap
 					th.aimGap = gap
 					local pkt = timingOneWay()
@@ -9518,6 +9085,18 @@ task.spawn(function()
 			return
 		end
 		if victim ~= myName then return end
+		-- A69 диагностика: куда мы смотрели на момент исхода относительно отрисованной и свежей позиции атакующего.
+		local p = type(attacker) == "string" and Players:FindFirstChild(attacker)
+		local am = p and p.Character
+		local ah, me = am and am:FindFirstChild("HumanoidRootPart"), localHRP()
+		if ah and me then
+			local cf, _, isFresh = _C.freshState(am, ah)
+			local look = (me.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
+			local old = (ah.Position - me.Position) * Vector3.new(1, 0, 1)
+			local new = (cf.Position - me.Position) * Vector3.new(1, 0, 1)
+			diagPush("FACE-AT t=%.2f %s %s dotRendered=%.2f dotFresh=%.2f dist=%.1f/%.1f chrono=%s", os.clock(),
+				attacker, eventName, look:Dot(old.Unit), look:Dot(new.Unit), old.Magnitude, new.Magnitude, tostring(isFresh == true))
+		end
 		onOutcome(attacker, result, kind, os.clock())
 	end)
 	dbg("calibration active — listening CombatBroadcastURE")
@@ -11011,14 +10590,22 @@ local applyFacing = function()
 	elseif State.faceHum then
 		State.faceHum.AutoRotate = true; State.faceHum = nil
 	end
-	local aimPos = goalPos or (goalHRP and goalHRP.Position)
+	-- A69: HRP чужого игрока отстаёт (буфер Chrono ≥90 мс), вплотную это разворачивает мимо. Целимся в свежий снапшот.
+	local srcPos, srcVel, fresh
+	if goalHRP and not goalPos then
+		local cf
+		cf, srcVel, fresh = _C.freshState(goalHRP.Parent, goalHRP)
+		srcPos = cf.Position
+	end
+	local aimPos = goalPos or srcPos
 	if not aimPos then return end
-	local lead   = math.clamp(getPing() * (Config.FacePingLead or 1.0), 0, Config.FaceLeadCap or 0.28)
-	if lead > 0 and goalHRP then
-		local vel = goalHRP.AssemblyLinearVelocity
+	local lead = fresh and (Config.FaceFreshLead or 0.1)
+		or math.clamp(getPing() * (Config.FacePingLead or 1.0), 0, Config.FaceLeadCap or 0.28)
+	if lead > 0 and srcPos then
+		local vel = srcVel
 		if vel then
 			local flatVel = Vector3.new(vel.X, 0, vel.Z)
-			local gp = goalHRP.Position
+			local gp = srcPos
 			local toMe = Vector3.new(myPos.X - gp.X, 0, myPos.Z - gp.Z)
 			if toMe.Magnitude > 0.05 then
 				local axis     = toMe.Unit
@@ -11039,6 +10626,8 @@ local applyFacing = function()
 			end
 		end
 	end
+	-- A69: упреждение не должно перескакивать через нас (враг вплотную бежит навстречу → разворот спиной).
+	if srcPos and (aimPos - myPos):Dot(srcPos - myPos) <= 0 then aimPos = srcPos end
 	local d = flatDirTo(myPos, aimPos)
 	if not d then return end
 
