@@ -10,7 +10,7 @@ local _C = {}
 local _D = {}
 
 local Config = {
-	Version       = "A71",
+	Version       = "A73",
 	WindupTiming  = true,
 	WindupAimEarly = 0.025,
 	HitTurnDeg    = 60,
@@ -5155,10 +5155,21 @@ function State.ap.swingPredictionOn()
 	return g ~= nil and g.SwingPrediction == true
 end
 
+-- A73: игровой M1 внутри делает require, с правами экзекьютора он падает ("Cannot require a non-RobloxScript module")
+-- и удара нет. Проверено вживую: тот же тап с identity 2 бьёт (CombatAttacking через ~120мс).
+_C.asGame = function(fn, ...)
+	LPH_ATTRIBUTES(VM(NONE))
+	local old = getthreadidentity()
+	setthreadidentity(2)
+	local ok, res = pcall(fn, ...)
+	setthreadidentity(old)
+	return ok, res
+end
+
 function State.ap.holdTap(m1)
 	if type(m1) ~= "table" or type(m1.Hold) ~= "function" then return false end
-	if not pcall(m1.Hold, "Start") then return false end
-	task.delay(Config.AP_HoldTapSecs or 0.12, function() pcall(m1.Hold, "Stop") end)
+	if not _C.asGame(m1.Hold, "Start") then return false end
+	task.delay(Config.AP_HoldTapSecs or 0.12, function() _C.asGame(m1.Hold, "Stop") end)
 	return true
 end
 
@@ -5181,13 +5192,13 @@ function State.ap.fireM1(model, why, priority, dropGuard)
 			local char = localChar()
 			if char then swung = ap.fireM1Custom(char, model, nil, false, priority, dropGuard) end
 			if not swung and ap.tryM1Fn then
-				local ok, res = pcall(ap.tryM1Fn); swung = ok and res == true
+				local ok, res = _C.asGame(ap.tryM1Fn); swung = ok and res == true
 			end
 		elseif ap.tryM1Fn then
-			local ok, res = pcall(ap.tryM1Fn)
+			local ok, res = _C.asGame(ap.tryM1Fn)
 			swung = ok and res == true
 		else
-			pcall(function() m1.OnM1Activated() end)
+			_C.asGame(m1.OnM1Activated)
 			swung = true
 		end
 		if not swung and not ap.swingPredictionOn() then
@@ -5218,7 +5229,7 @@ function State.ap.testSwing()
 	if ap.fireOK then
 		ok = ap.fireM1Custom(char, nil, combo, true)
 	elseif ap.tryM1Fn then
-		local r; local s = pcall(function() r = ap.tryM1Fn() end); ok = s and r == true
+		local s, r = _C.asGame(ap.tryM1Fn); ok = s and r == true
 	end
 	if not ok and not ap.swingPredictionOn() then ok = ap.holdTap(ap.getM1()) end
 	return combo, ok
@@ -8339,7 +8350,9 @@ _C.sampleSelf = function(now)
 	LPH_ATTRIBUTES(VM(NONE))
 	local c = localChar()
 	if not c then return end
-	local stun = c:GetAttribute("Stunned") or c:GetAttribute("CantAnything") or c:GetAttribute("Ragdoll")
+	-- A72: CantAnything во время собственного удара AP (добивание, сбив) не вина игрока
+	local stun = c:GetAttribute("Stunned") or c:GetAttribute("Ragdoll")
+		or (c:GetAttribute("CantAnything") and now - (State.autoSwingAt or 0) > 1.2)
 		or c:GetAttribute("Downed") or c:GetAttribute("GuardBroken")
 	local attack = (c:GetAttribute("CombatAttacking") or c:GetAttribute("M1") or c:GetAttribute("M2"))
 		and now - (State.autoSwingAt or 0) > 1.2
