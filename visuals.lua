@@ -77,7 +77,7 @@ local function factory(core, opts)
     local ARM_FIELDS = { "_leftArm", "_rightArm", "_leftSleeve", "_rightSleeve", "_leftGlove", "_rightGlove", "_wrist" }
     local OPAQUE = 0.99
     local TAU = math.pi * 2
-    local ATTR_C, ATTR_M, ATTR_T = "nxc", "nxm", "nxt"
+    local ATTR_C, ATTR_M, ATTR_T, ATTR_X = "nxc", "nxm", "nxt", "nxx"
     local GUN_SKIP_MATERIAL = { [Enum.Material.Neon] = true, [Enum.Material.Glass] = true, [Enum.Material.ForceField] = true }
     local GUN_SKIP_NAME = { glass = true, lens = true, reticle = true, laser = true, flash = true, strobe = true }
 
@@ -162,9 +162,11 @@ local function factory(core, opts)
             local o = seen[part]
             if not o then
                 local color, material, alpha = part.Color, part.Material, part.Transparency
+                local texture = part:IsA("MeshPart") and part.TextureID or nil
                 local savedColor = part:GetAttribute(ATTR_C)
                 if savedColor ~= nil then
                     color, material, alpha = savedColor, Enum.Material[part:GetAttribute(ATTR_M)], part:GetAttribute(ATTR_T)
+                    texture = part:GetAttribute(ATTR_X) or texture
                 end
                 local verdict = skip and skip(part, material, alpha)
                 if verdict then
@@ -172,12 +174,14 @@ local function factory(core, opts)
                     return
                 end
                 counter += 1
-                o = { color, material, alpha, nil, nil, nil, counter, false }
+                o = { color, material, alpha, nil, nil, nil, counter, false, texture }
                 seen[part] = o
                 part:SetAttribute(ATTR_C, color)
                 part:SetAttribute(ATTR_M, material.Name)
                 part:SetAttribute(ATTR_T, alpha)
+                part:SetAttribute(ATTR_X, texture)
             end
+            if o[9] and o[9] ~= "" then part.TextureID = "" end
             local color = cfg[gradKey] and gradient(o[7], os.clock()) or cfg[colorKey]
             local material = Enum.Material[cfg[materialKey]]
             part.Color = color
@@ -247,9 +251,11 @@ local function factory(core, opts)
                 if o[4] ~= nil and part.Color == o[4] then part.Color = o[1] end
                 if o[5] ~= nil and part.Material == o[5] then part.Material = o[2] end
                 if o[6] ~= nil and part.Transparency == o[6] then part.Transparency = o[3] end
+                if o[9] and o[9] ~= "" and part.TextureID == "" then part.TextureID = o[9] end
                 part:SetAttribute(ATTR_C, nil)
                 part:SetAttribute(ATTR_M, nil)
                 part:SetAttribute(ATTR_T, nil)
+                part:SetAttribute(ATTR_X, nil)
             end
             table.clear(seen)
             table.clear(live)

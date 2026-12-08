@@ -10,7 +10,7 @@ local function defaults()
         InfiniteJump = { On = false },
         BunnyHop = { On = false },
         SpinBot = { On = false, RPS = 6 },
-        ThirdPerson = { On = false, Distance = 16 },
+        ThirdPerson = { On = false },
         LeanLock = { On = false, Value = 1 },
         LeanSprint = { On = false, Degrees = 4 },
         VehicleSpeed = { On = false, Speed = 100, Acceleration = 60 },
@@ -242,16 +242,11 @@ local function factory(core, opts)
         return destroy(self)
     end)
     local spinActor, spinBefore, spinWritten, phaseActor
-    local zoomActor, zoomBefore, zoomWritten
     local leanActor, leanBefore, leanWritten
     local phase = 0
     local function releaseSpin()
         if spinActor and spinActor.Orientation == spinWritten then spinActor.Orientation = spinBefore end
         spinActor, spinBefore, spinWritten = nil, nil, nil
-    end
-    local function releaseZoom()
-        if zoomActor and zoomActor.Zoom == zoomWritten then zoomActor.Zoom = zoomBefore end
-        zoomActor, zoomBefore, zoomWritten = nil, nil, nil
     end
     local function releaseLean()
         if leanActor and leanActor.LeanGoal == leanWritten then leanActor.LeanGoal = leanBefore end
@@ -261,7 +256,6 @@ local function factory(core, opts)
     scope:Patch(cameraClass, "Destroy", function(self)
         local a = self._localActor
         if spinActor == a then releaseSpin() end
-        if zoomActor == a then releaseZoom() end
         if leanActor == a then releaseLean() end
         if phaseActor == a then phaseActor, phase = nil, 0 end
         return cameraDestroy(self)
@@ -271,25 +265,13 @@ local function factory(core, opts)
         local a, c = self._localActor, controllers.Controller
         local owned = cameras.Camera == self and core.Actors:GetLocal() == a
         local free = cfg.Enabled and owned and c and getmetatable(c) == class and not blocked(c, a)
-        local tp = free and cfg.ThirdPerson.On and not a.UsingBinoculars
-        if not tp or zoomActor ~= a then releaseZoom() end
-        local lockedFP, rawFP = self._lockedFP, rawget(settings, "FIRST_PERSON")
-        if tp then
-            if not zoomActor then zoomActor, zoomBefore = a, a.Zoom end
-            zoomWritten = number(cfg.ThirdPerson.Distance, 16, 0.5, self._zoomLimit)
-            a.Zoom = zoomWritten
-            self._lockedFP = false
-            rawset(settings, "FIRST_PERSON", false)
-        end
+        local unlock = cfg.Enabled and owned and cfg.ThirdPerson.On
+        local rawFP = rawget(settings, "FIRST_PERSON")
+        if unlock then rawset(settings, "FIRST_PERSON", false) end
         releaseSpin()
         releaseLean()
         local result = cameraUpdate(self, input, dt)
-        if tp then
-            self._lockedFP = lockedFP
-            rawset(settings, "FIRST_PERSON", rawFP)
-            zoomWritten = a.Zoom
-            if input.Z ~= 0 and not (a.CQB or a.ADS) then cfg.ThirdPerson.Distance = math.max(0.5, a.Zoom) end
-        end
+        if unlock then rawset(settings, "FIRST_PERSON", rawFP) end
         stats.spinning = false
         if free and not (a.Turret or a.Bipod or a.GoalOrientation or a.CurrentState.Dragging) then
             if cfg.Strafer.On and not cfg.SpinBot.On and canStrafe(c) and strafeActor == a and strafeDirection
@@ -494,7 +476,6 @@ local function factory(core, opts)
         for c in scales do unscale(c) end
         for c in sprints do unscale(c) end
         releaseSpin()
-        releaseZoom()
         releaseLean()
         active, flyDelta, vehicleOwner, vehicleInput = nil, nil, nil, nil
         strafeActor, strafeDirection = nil, nil
@@ -548,9 +529,8 @@ function M.buildUI(ctx)
         s = H.card("Movement", "No Fall", "Experimental, damage prevention is unproven.")
         H.main(s, "NoFall.On")
 
-        s = H.card("Movement", "Third Person")
+        s = H.card("Movement", "Third Person", "Lets you switch views on first-person-only servers: scroll wheel or the game's view key.")
         H.main(s, "ThirdPerson.On")
-        H.slider(s, "Distance", "ThirdPerson.Distance", 1, 50, 1, nil, " st")
 
         s = H.card("Movement", "Spin Bot", "Rotates your character, the camera stays still.")
         H.main(s, "SpinBot.On")
