@@ -94,6 +94,8 @@ local REPL_STATS = Repl.stats
 
 local cfg = {
 	enabled = true,
+	chance = 1, -- доля замахов по нам, на которые реагируем (weave и уход)
+	fov = { enabled = false, angle = 180 }, -- реагируем только на тех, кто в этом секторе взгляда камеры (град)
 	panel = true, -- панель статистики (видна, пока идёт фарм)
 	dryRun = false, -- считать и логировать, weave не слать (ворота canAct/кулдаун тоже не режут)
 
@@ -173,7 +175,6 @@ local cfg = {
 	-- точная копия punch() (Config.Combat.Light/Heavy.Rest|Next + Out, не оценка).
 	counter = {
 		enabled = true,
-		kind = 1, -- 1 = M1 (быстрее, свой кулдаун короче), 2 = Heavy
 		range = 7, -- автонацеливание punch() берёт ближайшего в конусе взгляда на Reach+1.5 ~ 7.1
 		minGap = 0.35, -- не долбить punch() каждый кадр, пока окно открыто
 		heavy = true, -- тяжёлый, если успеваем его claim до того, как у врага вернётся додж (см. AS.pickKind)
@@ -298,9 +299,12 @@ local cfg = {
 		ghostCount = 5, -- призраков всего (1..10): прошлое и серверное будущее делятся по длине окон; цена линейна (4 шт ~ -30 fps при 100)
 		ghostHz = 20, -- частота обновления поз призраков, Гц (замер 4 призраков: 30 Гц -> 10 Гц = -0.8 мс)
 		ghostAccessories = true, -- клонировать и аксессуары (+draw call'ы)
+		esp = true, -- TargetESP вокруг цели
+		hitParticles = true,
+		icons = { NoDodge = true, Rewind = true, Reflex = true, Feint = true, Danger = true }, -- какие состояния врага показывать
 		ghosts = true, -- постоянные призраки истории цели (0..MaxRewind) + прицел "куда бить"
 		espMode = "stars", -- TargetESP: "stars" (звёзды кружат) | "circle" (Jello: кольцо от головы до ног и обратно) | "starorbit" (звёзды на орбите, соединённые тонкой линией)
-		outline = true, -- Highlight-контур цели (-2..3 fps; применяется при загрузке)
+		outline = true, -- Highlight-контур цели (-2..3 fps)
 		iconStyle = "glass", -- иконки состояний: "tile" = 3D-плитки в ViewportFrame, "glass" = стеклянные капли (Drawing Image, без ViewportFrame; падают без деформаций; F10)
 		ghostDelay = 0.25, -- призраков новой цели клонируем только после стольких секунд её удержания (в толпе цель мигает: клон+destroy = просадка)
 		hitFx = "drops", -- HitParticles: drops | shards | stars | comets | sparks | confetti | embers | lightning | shockwave | mix (клавиша ])
@@ -652,7 +656,7 @@ AS.SOUND_ORDER = { "Off", "Fatality", "Minecraft XP", "Minecraft Hit", "Minecraf
 AS.SOUNDS = { Fatality = 115982072912004, ["Minecraft XP"] = 15181891182, ["Minecraft Hit"] = 73571339886360, ["Minecraft Egg"] = 134530432300459, ["Minecraft Bow"] = 111481862692779, Click = 95635059379804, Bell = 124010691633262, Neverlose = 139452805868562, Primordial = 97511223764004, uwu = 8323804973, swish = 9119689914, ["bone crack"] = 114739399228816, SuccessFX = 18448089848, ["Boom Meme"] = 5058160717, ["Satan nudge"] = 9125561684, ["church bell"] = 94148281549987, ["tuff Shot"] = 75930687498135 }
 -- пиковая громкость самих записей (PlaybackLoudness): swish тише Bell в 4 раза и тонул в драке, поэтому выравниваем под 200
 AS.LOUD = { Fatality = 159, ["Minecraft XP"] = 228, ["Minecraft Hit"] = 207, ["Minecraft Egg"] = 171, ["Minecraft Bow"] = 147, Click = 38, Bell = 208, Neverlose = 149, Primordial = 429, uwu = 139, swish = 57, ["bone crack"] = 352, SuccessFX = 55, ["Boom Meme"] = 637, ["Satan nudge"] = 239, ["church bell"] = 124, ["tuff Shot"] = 807 }
-AS.sound = isfile("autododge_sound.json") and HttpService:JSONDecode(readfile("autododge_sound.json")) or { hit = "Fatality", dodge = "swish" }
+AS.sound = isfile("autododge_sound.json") and HttpService:JSONDecode(readfile("autododge_sound.json")) or { hit = "Fatality", dodge = "Minecraft XP" }
 AS.sfx = function(kind)
 	local name = AS.sound[kind]
 	local id = AS.SOUNDS[name]
@@ -1302,6 +1306,9 @@ local function decide(th, now, f)
 	-- слоу-мо после нашего увёрнутого удара: bypass-weave принимается сервером, только если до конца серверного стана осталось <= T
 	-- (стан + пинг). Раньше — вхолостую жёг weave (по логам остаток >0.2с: хит почти всегда). Ждём нужный момент ("пред-додж") или, если
 	-- к тому моменту claim уже придёт, не тратим weave
+	if P >= thr then
+		sw.threatened = true -- по расчёту достал бы: уворот от такого замаха озвучиваем, даже если сервер ничего не пришлёт
+	end
 	local stunRem = stunUntil - now
 	if cfg.stunBypass and stunRem > 0 and P >= thr and not cfg.dryRun then
 		local T = cfg.stunBuffer + rtt * 0.5
@@ -1623,6 +1630,19 @@ local function scheduleThreats(sw)
 	-- кулаки не в руках: достаём СРАЗУ по приёму замаха рядом (equip ~0.8с). Раньше — только в момент решения при P >= pDodge,
 	-- то есть позже; в логе 74 из 287 решений = blocked (canAct = false), среди них граб-дайвы по нам
 	local now = clock()
+	-- решается один раз на замах: вне сектора взгляда или не выпал шанс — по нам не реагируем ни weave, ни уходом
+	if inRange then
+		sw.ignored = math.random() >= cfg.chance
+		if cfg.fov.enabled and not sw.ignored then
+			local look = Workspace.CurrentCamera.CFrame.LookVector
+			local mx, _, mz = sampleAt(myId, sw.tRecv)
+			local ax, _, az = sampleAt(sw.ent, sw.tRecv)
+			local dx, dz = ax - mx, az - mz
+			local len = msqrt(dx * dx + dz * dz) * msqrt(look.X * look.X + look.Z * look.Z)
+			sw.ignored = len > 1e-3 and (dx * look.X + dz * look.Z) / len < mcos(mrad(cfg.fov.angle * 0.5))
+		end
+		inRange = not sw.ignored
+	end
 	if inRange and cfg.autoEquip and not cfg.dryRun and not Combat.isFighting() and now >= nextEquipAt then
 		nextEquipAt = now + 2.0
 		Combat.toggleFists()
@@ -1757,7 +1777,7 @@ local function onHit(p)
 	stats.hits += 1
 	local now = clock()
 	-- частицы на КАЖДОЕ твоё попадание (раньше — только на бэктрэк-claim: "работает через раз")
-	if p.attacker == myId and band(p.flags, 4) == 0 and cfg.backtrack.visualize then
+	if p.attacker == myId and band(p.flags, 4) == 0 and cfg.backtrack.visualize and cfg.backtrack.hitParticles then
 		AS.hitBurst(p.at, band(p.flags, 1) ~= 0, band(p.flags, 2) ~= 0)
 	end
 	local sw = lastSwing[p.attacker]
@@ -1818,6 +1838,9 @@ local function onHit(p)
 	local slip = band(p.flags, 4) ~= 0
 	local mine = p.target == myId
 	if mine and slip then
+		if sw then
+			sw.sounded = true
+		end
 		AS.sfx("dodge")
 	elseif p.attacker == myId and not slip and p.damage > 0 then
 		AS.sfx("hit")
@@ -2700,7 +2723,7 @@ agentConsider = function(sw)
 		return
 	end
 	local me = sw.shadows[myId]
-	if not me or me.prot or me.sz or sw.friend then
+	if not me or me.prot or me.sz or sw.friend or sw.ignored then
 		return
 	end
 	-- ассист, не автопилот: уходим ногами только когда weave НЕ может сработать (кулдаун/стан/нет кулаков) и игрок сам не идёт
@@ -3114,15 +3137,13 @@ local function ensureGui()
 	cam.Parent = vf
 	vf.CurrentCamera = cam
 	vf.Parent = g
-	if cfg.backtrack.outline then
-		local hl = Instance.new("Highlight")
-		hl.FillTransparency = 1
-		hl.OutlineColor = PAL.mint
-		hl.OutlineTransparency = 0.35
-		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		hl.Parent = g
-		targetHL = hl
-	end
+	local hl = Instance.new("Highlight")
+	hl.FillTransparency = 1
+	hl.OutlineColor = PAL.mint
+	hl.OutlineTransparency = 0.35
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Parent = g
+	targetHL = hl
 	g.Parent = gethui()
 	ghostGui, ghostVF, ghostCam = g, vf, cam
 	return true
@@ -3601,7 +3622,7 @@ end
 
 local function teDraw(flash)
 	local a = TE.a
-	if a <= 0.01 or not TE.ent then
+	if a <= 0.01 or not TE.ent or not cfg.backtrack.esp then
 		return
 	end
 	local feet, hgt = TE.y - cfg.bodyLow, cfg.bodyLow + cfg.bodyHigh + 0.2
@@ -3657,7 +3678,7 @@ local function teUpdate(now, dt)
 	TE.t += dt * cfg.backtrack.espSpeed
 	AS.espEnt = TE.ent -- для клавиши whitelist
 	if targetHL then
-		local m = TE.ent and meta[TE.ent].model
+		local m = cfg.backtrack.outline and TE.ent and meta[TE.ent].model or nil
 		if targetHL.Adornee ~= m then
 			targetHL.Adornee = m
 		end
@@ -4053,6 +4074,9 @@ local function easeOutBack(x)
 end
 
 local function icnActive(kind, ent, now)
+	if not cfg.backtrack.icons[kind] then
+		return false
+	end
 	if kind == "NoDodge" then
 		local w = weaveLock[ent]
 		return w ~= nil and w > now
@@ -4961,13 +4985,26 @@ end
 -- kind-замах реально отправляем (Combat.punch), claim дошлём на САМОМ РАННЕМ легитимном моменте (ws).
 local function backtrackAttack(ent, kind, why, sendIn)
 	local bt = cfg.backtrack
-	if AS.fleeing or not bt.enabled or not myId or ent == myId or not Combat.ready() or AS.isFriend(ent) or (meta[ent] and meta[ent].dummy) then
+	if AS.fleeing or not myId or ent == myId or not Combat.ready() or AS.isFriend(ent) or (meta[ent] and meta[ent].dummy) then
 		return false
 	end
 	local now = clock()
 	local l = Repl.getLocal()
 	if not (l and l.root.Parent) then
 		return false
+	end
+	if not bt.enabled then
+		-- бэктрэк выключен: claim родной, поэтому бьём только того, кто достаётся сейчас
+		local m = meta[ent]
+		local rp = m and m.model and m.model:FindFirstChild("HumanoidRootPart")
+		if not rp or ((rp.Position - l.root.Position) * V3(1, 0, 1)).Magnitude > CC.Reach then
+			return false
+		end
+		faceTarget(rp.Position.X, rp.Position.Z)
+		Combat.punch(kind)
+		AS.lastSwing = now
+		AS.pinEnt, AS.pinUntil = ent, now + 0.3
+		return true
 	end
 	local ws, we = AS.myWin(kind)
 	if not ws then
@@ -7469,7 +7506,7 @@ end
 -- viewTime из истории или прогноза (тот же выбор, что у ударов), направление на эту точку
 AS.grabForge = function(now)
 	local gl = AS.grabLock
-	if not (gl and cfg.grab.forge) or gl.sent then
+	if not (gl and cfg.grab.forge and cfg.backtrack.enabled) or gl.sent then
 		return
 	end
 	local age = now - gl.at
@@ -7959,6 +7996,13 @@ local function step(dt)
 	local j = 1
 	while j <= #swings do
 		local sw = swings[j]
+		-- промах мимо нас после нашего weave: CombatHit не приходит (треть удачных уворотов), поэтому решаем по концу окна
+		if sw.weaved and sw.threatened and not sw.sounded and now >= sw.tRecv + sw.we[sw.nWin] + mmin(rtt, 0.25) + 0.12 then
+			sw.sounded = true
+			if not sw.canc and #sw.hits == 0 then
+				AS.sfx("dodge")
+			end
+		end
 		if now >= sw.endAt then
 			swings[j] = swings[#swings]
 			swings[#swings] = nil
@@ -7977,24 +8021,31 @@ local function step(dt)
 	end
 end
 
--- ============================================================ UI лоадера (MacLib): табы AutoDodge / AutoFarm / Movement / Visuals / Misc / Debug
+-- ============================================================ UI лоадера (MacLib): Main / AutoDodge / AutoFarm / Movement / Visuals / Misc / Debug
 AS.buildUI = function(ctx)
 	local tabs = ctx.tabs
-	local function flag(k)
-		return ctx.flag("FIAT_" .. k)
+	local titles = {} -- название карточки входит во флаг, иначе все "Enabled" делили бы один ключ конфига
+	local function flag(s, name)
+		return ctx.flag("FIAT_" .. titles[s] .. "_" .. name)
 	end
-	-- своя карточка на каждую функцию; название карточки входит во флаг (иначе все "Enabled" делили бы один ключ конфига)
-	local titles = {}
-	local function card(tab, side, title, note)
-		local s = tabs[tab]:Section({ Side = side })
-		s:Header({ Name = title })
-		titles[s] = title
-		if note then
-			s:SubLabel({ Text = note })
+	local function note(s, text)
+		if text then
+			s:SubLabel({ Text = text })
 		end
+	end
+	-- своя карточка на каждую функцию
+	local function card(tab, side, title, text)
+		local s = tabs[tab]:Section({ Side = side })
+		titles[s] = title
+		s:Header({ Name = title })
+		note(s, text)
 		return s
 	end
-	local function toggle(s, name, tbl, key, note, after)
+	local function group(s, title)
+		s:Divider()
+		s:Header({ Name = title })
+	end
+	local function toggle(s, name, tbl, key, text, after)
 		local el = s:Toggle({
 			Name = name,
 			Default = tbl[key] == true,
@@ -8004,14 +8055,12 @@ AS.buildUI = function(ctx)
 					after(v)
 				end
 			end,
-		}, flag(titles[s] .. "_" .. name))
-		if note then
-			s:SubLabel({ Text = note })
-		end
+		}, flag(s, name))
+		note(s, text)
 		return el
 	end
-	-- scale: во сколько раз значение на слайдере больше значения в cfg (проценты)
-	local function slider(s, name, tbl, key, lo, hi, suffix, note, scale, precision)
+	-- scale: во сколько раз значение на слайдере больше значения в cfg (проценты, миллисекунды)
+	local function slider(s, name, tbl, key, lo, hi, suffix, text, scale, precision)
 		scale = scale or 1
 		s:Slider({
 			Name = name,
@@ -8023,94 +8072,167 @@ AS.buildUI = function(ctx)
 			Callback = function(v)
 				tbl[key] = v / scale
 			end,
-		}, flag(titles[s] .. "_" .. name))
-		if note then
-			s:SubLabel({ Text = note })
-		end
+		}, flag(s, name))
+		note(s, text)
 	end
-	local function choice(s, name, options, tbl, key, note, after)
+	-- values: что писать в cfg вместо подписи варианта
+	local function choice(s, name, options, tbl, key, text, after, values)
+		values = values or options
 		s:Dropdown({
 			Name = name,
 			Options = options,
-			Default = table.find(options, tbl[key]), -- у одиночного дропдауна MacLib это номер, не строка
+			Default = table.find(values, tbl[key]), -- у одиночного дропдауна MacLib это номер, не строка
 			Required = true,
 			Callback = function(v)
-				tbl[key] = v
+				tbl[key] = values[table.find(options, v)]
 				if after then
 					after(v)
 				end
 			end,
-		}, flag(titles[s] .. "_" .. name))
-		if note then
-			s:SubLabel({ Text = note })
-		end
+		}, flag(s, name))
+		note(s, text)
 	end
-	local function bind(s, name, fn)
-		ctx.keybind(s, { Name = name, Flag = flag("Key_" .. name), Toggle = fn })
+	local function keybind(s, fn)
+		ctx.keybind(s, { Name = "Keybind", Flag = flag(s, "Keybind"), Toggle = fn })
 	end
-	local function flip(el, tbl, key)
-		return function()
+	-- главный тумблер функции и клавиша к нему
+	local function master(s, tbl, key)
+		local el = toggle(s, "Enabled", tbl, key)
+		keybind(s, function()
 			el:UpdateState(not tbl[key])
-		end
+		end)
+		return el
 	end
+	local function forgetFriends()
+		table.clear(AS.friendCache)
+	end
+	local s
 
-	-- -------------------------------------------------- AutoDodge
-	local s = card("AutoDodge", "Left", "AutoDodge", "Weaves incoming punches, heavies and grabs.")
-	local el = toggle(s, "Enabled", cfg, "enabled")
-	bind(s, "Toggle AutoDodge", flip(el, cfg, "enabled"))
-	toggle(s, "Auto Equip Fists", cfg, "autoEquip", "Weave needs fists out.")
-	toggle(s, "Dodge Grabs", cfg, "grabs")
-	toggle(s, "Dodge While Punching", cfg, "dodgeWhilePunching", "Weave cancels your own swing.")
-	s:Divider()
-	s:Header({ Name = "Thresholds" })
-	slider(s, "Punch", cfg, "pDodge", 10, 80, "%", "Hit chance needed to weave. Lower = dodges more, wastes more.", 100)
-	slider(s, "Heavy", cfg, "pDodgeHeavy", 10, 80, "%", nil, 100)
-	slider(s, "Grab", cfg, "pDodgeGrab", 10, 80, "%", nil, 100)
+	-- ================================================== Main
+	s = card("Main", "Left", "Backtrack", "Sends hits against the target's earlier or predicted position.")
+	master(s, cfg.backtrack, "enabled")
+	group(s, "Aiming")
+	toggle(s, "Assist Own Hits", cfg.backtrack, "assistMine", "Covers your own swings too.")
+	toggle(s, "Prediction", cfg.backtrack, "extrapolate", "Leads runners to where the server will see them.")
+	choice(s, "Runners", { "Auto", "Past First", "Predicted First" }, cfg.backtrack, "lead", "Which claim to try first on a running target.", nil, { "auto", false, true })
+	slider(s, "Runner Speed", cfg.backtrack, "leadSpeed", 4, 16, " st/s", "Faster than this counts as running.")
+	slider(s, "Edge Slack", cfg.backtrack, "slack", 0, 1, " st", "Prefer points with this much reach to spare.", 1, 2)
+	choice(s, "Rewind Limit", { "Default", "0.45 s", "0.6 s", "0.8 s", "1.2 s" }, cfg.backtrack, "maxAge", nil, nil, { 0, 0.45, 0.6, 0.8, 1.2 })
+	toggle(s, "Replace Native Hit", cfg.backtrack, "dropNative", "Scripted swings send only the backtracked hit.")
 
-	s = card("AutoDodge", "Right", "Dodge Movement", "Walks out of hit range when weaving alone is not enough.")
-	toggle(s, "Enabled", cfg.agent, "enabled")
-	toggle(s, "Juke", cfg.agent, "juke", "Zig-zag instead of a straight line.")
-	toggle(s, "Override WASD", cfg.agent, "overrideUser", "Steer even while you are moving yourself.")
-	toggle(s, "Edge Check", cfg.agent, "edgeCheck", "Do not walk off ledges or into walls.")
-
-	s = card("AutoDodge", "Right", "Counter Attack", "Hits enemies who cannot dodge right now.")
-	toggle(s, "Enabled", cfg.counter, "enabled")
-	toggle(s, "Use Heavy", cfg.counter, "heavy")
+	s = card("Main", "Right", "Counter Attack", "Hits enemies who cannot dodge right now.")
+	master(s, cfg.counter, "enabled")
+	group(s, "Attack")
+	toggle(s, "Use Heavy", cfg.counter, "heavy", "When it lands before the dodge is back.")
 	toggle(s, "Combo", cfg.counter, "combo", "M1, then heavy, if both fit in the window.")
+	group(s, "Movement")
+	toggle(s, "Approach", cfg.counter, "approach", "Steps in while the swing winds up.")
+	slider(s, "Pursue Range", cfg.counter, "pursue", 8, 40, " st")
 	choice(s, "Turn", { "instant", "snap" }, cfg.counter, "rotate", "instant holds the turn until you move.")
 
-	s = card("AutoDodge", "Left", "AutoGrab", "22-28 damage and a knockdown, every 30 s.")
-	el = toggle(s, "Enabled", cfg.grab, "auto")
-	bind(s, "Toggle AutoGrab", flip(el, cfg.grab, "auto"))
-	toggle(s, "Grab Instead Of Counter", cfg.grab, "counter", "Enemy stunned, out of fists or weave on cooldown.")
-	toggle(s, "Finish With Grab", cfg.grab, "finish")
+	s = card("Main", "Left", "AutoGrab", "22-28 damage and a knockdown, every 30 s.")
+	master(s, cfg.grab, "auto")
+	group(s, "When")
+	toggle(s, "Instead Of Counter", cfg.grab, "counter", "Enemy stunned, out of fists or weave on cooldown.")
+	toggle(s, "Finisher", cfg.grab, "finish")
 	slider(s, "Finish HP", cfg.grab, "killHp", 5, 30, " hp")
-	slider(s, "Combo HP", cfg.grab, "comboHp", 20, 60, " hp", "Grab then finish on the ground, if nobody can steal it.")
+	slider(s, "Combo HP", cfg.grab, "comboHp", 20, 60, " hp", "Grab, then finish on the ground.")
+	slider(s, "Steal Radius", cfg.grab, "thiefRange", 4, 40, " st", "Combo only if nobody else is this close to the victim.")
+	group(s, "Method")
 	toggle(s, "Dive Grab", cfg.grab, "dive", "Grab from a sprint. Usually misses.")
+	toggle(s, "Forged Grab Hit", cfg.grab, "forge", "Uses Backtrack when the native hitbox finds nobody.")
 
-	s = card("AutoDodge", "Left", "Backtrack", "Sends hits against the target's earlier or predicted position.")
-	toggle(s, "Enabled", cfg.backtrack, "enabled")
-	toggle(s, "Assist Own Hits", cfg.backtrack, "assistMine", "Covers your own swings too.")
-	toggle(s, "Prediction", cfg.backtrack, "extrapolate", "Lead runners to where the server will see them.")
+	s = card("Main", "Right", "Attack Assist", "Walks you to the target while you are attacking.")
+	master(s, cfg.counter.chase, "enabled")
+	group(s, "Settings")
+	slider(s, "Range", cfg.counter.chase, "range", 6, 30, " st")
+	slider(s, "Stop Distance", cfg.counter.chase, "stopDist", 1, 6, " st", nil, 1, 1)
+	slider(s, "Stays Active", cfg.counter.chase, "intent", 0.2, 3, " s", "After your last swing.", 1, 1)
 
-	s = card("AutoDodge", "Right", "Whitelist", "Friends are never attacked and their punches are ignored.")
-	toggle(s, "Enabled", cfg.whitelist, "enabled", nil, function()
-		table.clear(AS.friendCache)
+	s = card("Main", "Left", "Aim Assist", "Turns you to the target during your own swing.")
+	master(s, cfg.counter.face, "enabled")
+	group(s, "Settings")
+	slider(s, "Range", cfg.counter.face, "range", 5, 20, " st")
+	slider(s, "Hold", cfg.counter.face, "hold", 0.1, 1.5, " s", nil, 1, 1)
+
+	s = card("Main", "Right", "Feint", "Cancels your own swing to bait a weave.")
+	master(s, cfg.feint, "enabled")
+	group(s, "Manual")
+	toggle(s, "Double Click Cancel", cfg.feint, "double")
+	toggle(s, "Follow Up", cfg.feint, "follow", "Attacks again right after the cancel.")
+	choice(s, "Weave Direction", { "Auto", "Left", "Right", "Back" }, cfg.feint, "way", nil, nil, { "auto", 1, 2, 3 })
+	group(s, "Automatic")
+	choice(s, "Auto Feint", { "smart", "always", "off" }, cfg.assist, "feint", "smart: only against players who dodge.")
+
+	s = card("Main", "Left", "Feint Punch", "A swing that cancels itself just before the hit.")
+	keybind(s, function()
+		task.spawn(AS.bait)
 	end)
-	toggle(s, "Gang Members", cfg.whitelist, "gang", nil, function()
-		table.clear(AS.friendCache)
+
+	s = card("Main", "Right", "Spin Punch", "Looks away mid-swing and snaps back for the hit.")
+	keybind(s, function()
+		task.spawn(AS.spin)
 	end)
-	toggle(s, "Gang Allies", cfg.whitelist, "allies", nil, function()
-		table.clear(AS.friendCache)
-	end)
+
+	s = card("Main", "Left", "Whitelist", "Friends are never attacked and their punches are ignored.")
+	master(s, cfg.whitelist, "enabled")
+	group(s, "Who")
+	toggle(s, "Gang Members", cfg.whitelist, "gang", nil, forgetFriends)
+	toggle(s, "Gang Allies", cfg.whitelist, "allies", nil, forgetFriends)
 	toggle(s, "Still Dodge Their Grabs", cfg.whitelist, "dodgeGrabs")
-	bind(s, "Add / Remove Target", function()
+
+	s = card("Main", "Right", "Whitelist Target", "Adds or removes the current Target ESP player.")
+	keybind(s, function()
 		AS.toggleWhitelist()
 	end)
 
-	-- -------------------------------------------------- AutoFarm
+	-- ================================================== AutoDodge
+	s = card("AutoDodge", "Left", "AutoDodge", "Weaves incoming punches, heavies and grabs.")
+	master(s, cfg, "enabled")
+	group(s, "Filter")
+	slider(s, "Dodge Chance", cfg, "chance", 0, 100, "%", "Share of attacks it reacts to.", 100)
+	toggle(s, "FOV Check", cfg.fov, "enabled", "Ignore attackers outside your camera view.")
+	slider(s, "FOV", cfg.fov, "angle", 30, 360, " deg")
+	group(s, "Behaviour")
+	toggle(s, "Auto Equip Fists", cfg, "autoEquip", "Weave needs fists out.")
+	toggle(s, "Dodge Grabs", cfg, "grabs")
+	toggle(s, "Dodge While Punching", cfg, "dodgeWhilePunching", "Weave cancels your own swing.")
+	toggle(s, "Dodge While Stunned", cfg, "stunBypass", "Weaves through the stun after your hit was slipped.")
+
+	s = card("AutoDodge", "Right", "Thresholds", "Hit chance needed to weave. Lower dodges more and wastes more.")
+	slider(s, "Punch", cfg, "pDodge", 10, 80, "%", nil, 100)
+	slider(s, "Heavy", cfg, "pDodgeHeavy", 10, 80, "%", nil, 100)
+	slider(s, "Grab", cfg, "pDodgeGrab", 10, 80, "%", nil, 100)
+	group(s, "Saving The Weave")
+	slider(s, "Weak Punch Band", cfg, "reserveBand", 0, 40, "%", "A doubtful M1 yields to a heavy coming next.", 100)
+	slider(s, "Grab Ready Band", cfg, "reserveGrabBand", 0, 50, "%", "Same, while an enemy has a grab ready.", 100)
+
+	s = card("AutoDodge", "Left", "Timing", "When the weave is sent.")
+	toggle(s, "Late Weave", cfg, "lateFire", "Waits to see feints before committing.")
+	slider(s, "Hold Back", cfg, "holdBack", 20, 200, " ms", "Latest arrival before the hit window.", 1000)
+	slider(s, "Safety Margin", cfg, "marginBase", 0, 100, " ms", nil, 1000)
+
+	s = card("AutoDodge", "Right", "Dodge Movement", "Walks out of hit range when weaving cannot.")
+	master(s, cfg.agent, "enabled")
+	group(s, "Behaviour")
+	toggle(s, "Sprint", cfg.agent, "sprint")
+	toggle(s, "Juke", cfg.agent, "juke", "Zig-zag instead of a straight line.")
+	toggle(s, "Override WASD", cfg.agent, "overrideUser", "Steer even while you are moving yourself.")
+	toggle(s, "Edge Check", cfg.agent, "edgeCheck", "Do not walk off ledges or into walls.")
+	group(s, "Tuning")
+	slider(s, "Trigger Chance", cfg.agent, "pTrigger", 10, 80, "%", nil, 100)
+	slider(s, "Extra Distance", cfg.agent, "margin", 0, 2, " st", nil, 1, 1)
+	slider(s, "Juke Angle", cfg.agent, "jukeAmp", 0, 90, " deg", nil, 180 / math.pi)
+	slider(s, "Turn Speed", cfg.agent, "turnRate", 4, 30, " rad/s")
+
+	s = card("AutoDodge", "Left", "Detection", "Which attacks are looked at.")
+	slider(s, "Swing Range", cfg, "horizon", 10, 80, " st")
+	slider(s, "Watch Range", cfg, "watchRange", 50, 300, " st", "Fights of others, used for learning.")
+	slider(s, "Grab Watch", cfg, "grabWatch", 6, 30, " st")
+
+	-- ================================================== AutoFarm
 	s = card("AutoFarm", "Left", "AutoFarm", "Picks targets, fights, loots and respawns.")
-	el = s:Toggle({
+	local farmEl = s:Toggle({
 		Name = "Enabled",
 		Default = AS.farmOn,
 		Callback = function(v)
@@ -8118,47 +8240,71 @@ AS.buildUI = function(ctx)
 				task.spawn(AS.farmSet, v) -- игровые функции урезают права потока, поэтому не в потоке UI
 			end
 		end,
-	}, flag("Farm"))
-	local farmEl = el
-	bind(s, "Toggle AutoFarm", function()
+	}, flag(s, "Enabled"))
+	keybind(s, function()
 		farmEl:UpdateState(not AS.farmOn)
 	end)
+	group(s, "Behaviour")
 	toggle(s, "Auto Respawn", cfg.farm, "respawn")
+	slider(s, "Respawn Delay", cfg.farm, "respawnDelay", 0, 10, " s", nil, 1, 1)
 	toggle(s, "Auto Loot", cfg.farm, "loot", "Takes the cash from kills first.")
 	toggle(s, "Open Doors", cfg.farm, "doors")
 	toggle(s, "Pathfinding", cfg.farm, "pathfind")
 
+	s = card("AutoFarm", "Right", "Targeting", "Who to fight and how long to chase.")
+	slider(s, "Finish Below", cfg.farm, "finishHp", 10, 70, "%", "Wounded enemies are not let go.", 100)
+	slider(s, "Finish Patience", cfg.farm, "finishGiveUp", 5, 60, " s")
+	slider(s, "Keep Target", cfg.farm, "holdTime", 0, 10, " s")
+	slider(s, "Give Up", cfg.farm, "giveUp", 3, 30, " s", "No progress toward the target.")
+	slider(s, "Ignore For", cfg.farm, "ignore", 5, 120, " s")
+	slider(s, "Max Climb", cfg.farm, "maxClimb", 4, 40, " st", "Skips targets higher than this.")
+	group(s, "Fighting")
+	slider(s, "Press Distance", cfg.farm, "engage", 2, 5.5, " st", nil, 1, 1)
+	slider(s, "Open Delay", cfg.farm, "openDelay", 0, 1, " s", "Wait in range before opening.", 1, 2)
+	slider(s, "Feint Dodgers", cfg.farm, "dodger", 0, 50, "%", "Feint first against players who slip this often.", 100)
+
 	s = card("AutoFarm", "Right", "Survival", "When to fight and when to back off.")
 	slider(s, "Retreat HP", cfg.farm, "retreatHp", 0, 60, "%", "Below this it runs and heals.", 100)
+	slider(s, "Two Attackers HP", cfg.farm, "pairHp", 0, 100, "%", nil, 100)
 	slider(s, "Max Attackers", cfg.farm, "foes", 2, 6, "", "This many on you: kite instead of fighting.")
+	group(s, "Hunters")
+	slider(s, "Avoid Gang For", cfg.farm, "hunterKeep", 0, 600, " s", "A gang that only attacks you.")
+	slider(s, "Close Hunter", cfg.farm, "hunterNear", 6, 40, " st")
 
-	s = card("AutoFarm", "Right", "Auto Bank", "Deposits carried cash.")
-	toggle(s, "Enabled", cfg.bank, "enabled")
+	s = card("AutoFarm", "Left", "Auto Bank", "Deposits carried cash.")
+	master(s, cfg.bank, "enabled")
+	group(s, "Settings")
 	slider(s, "Deposit At", cfg.bank, "walkMin", 300, 10000, " $", "Walks to the bank once you carry this much.")
+	slider(s, "Minimum", cfg.bank, "min", 0, 3000, " $", "Deposits after respawn from this amount.")
+	slider(s, "Pass By Range", cfg.bank, "near", 10, 100, " st")
+	slider(s, "Detour", cfg.bank, "detour", 0, 40, " st", "Fights on the way only this close.")
 
-	s = card("AutoFarm", "Left", "Kill Steal", "Waits by a wounded enemy and takes the last hit.")
-	toggle(s, "Enabled", cfg.snipe, "enabled")
+	s = card("AutoFarm", "Right", "Kill Steal", "Waits by a wounded enemy and takes the last hit.")
+	master(s, cfg.snipe, "enabled")
+	group(s, "Settings")
+	slider(s, "Wait Distance", cfg.snipe, "hold", 3, 12, " st", nil, 1, 1)
+	slider(s, "HP Spare", cfg.snipe, "spare", 0, 40, " hp", "Victim HP above your heavy that is still worth waiting for.")
+	slider(s, "Max Wait", cfg.snipe, "maxWait", 1, 20, " s")
 
 	s = card("AutoFarm", "Left", "Auto Roll", "Spends in-game cash on rolls as soon as you can afford one.")
-	toggle(s, "Enabled", cfg.autoBuy, "enabled")
+	master(s, cfg.autoBuy, "enabled")
 
 	s = card("AutoFarm", "Right", "Stats Panel", "Money, kills and hits while farming. Drag it by the header.")
-	el = toggle(s, "Show", cfg, "panel")
-	bind(s, "Toggle Panel", flip(el, cfg, "panel"))
+	master(s, cfg, "panel")
 
-	-- -------------------------------------------------- Movement
+	-- ================================================== Movement
 	s = card("Movement", "Left", "Jump Macro", "Space with fists out: hides them, jumps, equips again.")
-	toggle(s, "Enabled", cfg.assist, "jumpMacro")
+	master(s, cfg.assist, "jumpMacro")
 
 	s = card("Movement", "Right", "Attack Strafe", "Circles the target while your attack is running.")
-	el = toggle(s, "Enabled", cfg.strafe, "enabled")
-	bind(s, "Toggle Strafe", flip(el, cfg.strafe, "enabled"))
+	master(s, cfg.strafe, "enabled")
+	group(s, "Settings")
 	slider(s, "Start Range", cfg.strafe, "range", 4, 16, " st")
 	slider(s, "Keep Distance", cfg.strafe, "keep", 2, 6, " st", nil, 1, 1)
 
 	s = card("Movement", "Left", "Kite", "Hold the key to run circles away from attackers.")
 	s:Keybind({
-		Name = "Hold To Kite",
+		Name = "Keybind",
 		Callback = function() end,
 		onBindHeld = function(held)
 			AS.kiteHeld = held and not UserInputService:GetFocusedTextBox()
@@ -8166,64 +8312,77 @@ AS.buildUI = function(ctx)
 				AS.farmFace = nil
 			end
 		end,
-	}, flag("Key_Kite"))
+	}, flag(s, "Keybind"))
 
-	-- -------------------------------------------------- Visuals
-	s = card("Visuals", "Left", "Backtrack Visuals", "Ghosts and boxes of where the hit will land.")
-	toggle(s, "Enabled", cfg.backtrack, "visualize", "Master switch for all drawings below.")
-	choice(s, "Style", { "ghost", "box", "both" }, cfg.backtrack, "style")
-	toggle(s, "Ghosts", cfg.backtrack, "ghosts")
-	slider(s, "Ghost Count", cfg.backtrack, "ghostCount", 1, 10, "", "Fewer ghosts = more FPS.")
+	-- ================================================== Visuals
+	local bt = cfg.backtrack
+	s = card("Visuals", "Left", "Drawings", "Master switch for everything on this tab.")
+	master(s, bt, "visualize")
 
-	s = card("Visuals", "Right", "Target ESP")
-	choice(s, "Mode", { "stars", "circle", "starorbit" }, cfg.backtrack, "espMode")
-	slider(s, "Size", cfg.backtrack, "espSize", 50, 200, "%", nil, 100)
-	slider(s, "Speed", cfg.backtrack, "espSpeed", 25, 300, "%", nil, 100)
+	s = card("Visuals", "Right", "Target ESP", "Marks the current target.")
+	master(s, bt, "esp")
+	group(s, "Style")
+	choice(s, "Mode", { "stars", "circle", "starorbit" }, bt, "espMode")
+	slider(s, "Size", bt, "espSize", 50, 200, "%", nil, 100)
+	slider(s, "Speed", bt, "espSpeed", 25, 300, "%", nil, 100)
+	toggle(s, "Outline", bt, "outline")
 
-	s = card("Visuals", "Left", "Attack Radius", "Ring showing your punch reach.")
-	toggle(s, "Enabled", cfg.radius, "enabled")
-	toggle(s, "Facing Marker", cfg.radius, "marker")
+	s = card("Visuals", "Left", "Backtrack Ghosts", "Where the backtracked hit will land.")
+	master(s, bt, "ghosts")
+	group(s, "Style")
+	choice(s, "Shape", { "ghost", "box", "both" }, bt, "style")
+	slider(s, "Count", bt, "ghostCount", 1, 10, "", "Fewer ghosts = more FPS.")
+	slider(s, "Show Range", bt, "ghostRange", 6, 40, " st")
+	slider(s, "Minimum Gap", bt, "ghostMinMove", 0, 6, " st", "Overlapping ghosts are not drawn.", 1, 1)
+	slider(s, "Update Rate", bt, "ghostHz", 5, 60, " Hz")
+	toggle(s, "Accessories", bt, "ghostAccessories")
+
+	s = card("Visuals", "Right", "Enemy States", "Icons above the target.")
+	toggle(s, "Cannot Dodge", bt.icons, "NoDodge", "Weave on cooldown or stunned.")
+	toggle(s, "Backtrack Hit", bt.icons, "Rewind", "You just hit through the past.")
+	toggle(s, "Fast Reflex", bt.icons, "Reflex", "Weaves your swings quickly.")
+	toggle(s, "Feinter", bt.icons, "Feint", "Often cancels swings.")
+	toggle(s, "Dangerous", bt.icons, "Danger", "Lands more than the model expects.")
+	choice(s, "Icon Style", { "glass", "tile" }, bt, "iconStyle")
+	group(s, "Profile Thresholds")
+	slider(s, "Reflex Time", cfg.profile, "reflex", 100, 600, " ms", nil, 1000)
+	slider(s, "Feint Share", cfg.profile, "feint", 10, 80, "%", nil, 100)
+	slider(s, "Danger Bias", cfg.profile, "danger", 0.1, 2, "", nil, 1, 1)
+	slider(s, "Min Samples", cfg.profile, "minN", 2, 20, "")
+
+	s = card("Visuals", "Left", "Hit Particles", "Burst where your hit lands.")
+	master(s, bt, "hitParticles")
+	group(s, "Style")
+	choice(s, "Particles", { "drops", "shards", "stars", "comets", "sparks", "confetti", "embers", "lightning", "shockwave", "mix" }, bt, "hitFx")
+
+	s = card("Visuals", "Right", "Attack Radius", "Ring showing your punch reach.")
+	master(s, cfg.radius, "enabled")
+	group(s, "Style")
+	slider(s, "Radius", cfg.radius, "size", 3, 14, " st", nil, 1, 1)
 	slider(s, "Opacity", cfg.radius, "alpha", 5, 100, "%", nil, 100)
+	toggle(s, "Facing Marker", cfg.radius, "marker")
 
-	s = card("Visuals", "Right", "Hit Effects")
-	choice(s, "Particles", { "drops", "shards", "stars", "comets", "sparks", "confetti", "embers", "lightning", "shockwave", "mix" }, cfg.backtrack, "hitFx")
-	choice(s, "State Icons", { "glass", "tile" }, cfg.backtrack, "iconStyle")
-
-	-- -------------------------------------------------- Misc
-	s = card("Misc", "Left", "Feint", "Cancels or bends your own swing to bait a weave.")
-	toggle(s, "Double Click Cancel", cfg.feint, "double")
-	toggle(s, "Follow Up", cfg.feint, "follow", "Attacks again right after the cancel.")
-	choice(s, "Auto Feint", { "smart", "always", "off" }, cfg.assist, "feint", "smart: only against players who dodge.")
-	bind(s, "Feint Punch", function()
-		task.spawn(AS.bait)
-	end)
-	bind(s, "Spin Punch", function()
-		task.spawn(AS.spin)
-	end)
-
-	s = card("Misc", "Right", "Sounds", "Your own hit and dodge sounds.")
-	choice(s, "Hit Sound", AS.SOUND_ORDER, AS.sound, "hit", nil, function()
-		AS.sfx("hit")
-	end)
-	slider(s, "Hit Volume", cfg.sound, "hitVolume", 0, 10, "", nil, 1, 1)
-	choice(s, "Dodge Sound", AS.SOUND_ORDER, AS.sound, "dodge", "Plays when an attack that reached you was slipped.", function()
-		AS.sfx("dodge")
-	end)
-	slider(s, "Dodge Volume", cfg.sound, "dodgeVolume", 0, 10, "", nil, 1, 1)
+	-- ================================================== Misc
+	local function sound(side, title, kind, text)
+		local c = card("Misc", side, title, text)
+		choice(c, "Sound", AS.SOUND_ORDER, AS.sound, kind, "Off disables it.")
+		slider(c, "Volume", cfg.sound, kind .. "Volume", 0, 10, "", nil, 1, 1)
+		c:Button({
+			Name = "Preview",
+			Callback = function()
+				AS.sfx(kind)
+			end,
+		})
+	end
+	sound("Left", "Hit Sound", "hit", "Plays when your punch lands.")
+	sound("Right", "Dodge Sound", "dodge", "Plays when you weave an attack that would have hit.")
+	s = card("Misc", "Left", "Game Sounds", "The game plays its own sounds at the same moment.")
 	toggle(s, "Mute Game Hit Sounds", cfg.sound, "replaceGame", "Silences the game's hit and slip sounds near you.")
 
-	-- -------------------------------------------------- Debug
+	-- ================================================== Debug
 	s = card("Debug", "Right", "AutoDodge Debug", "Off by default. Logs go to the executor workspace.")
 	local LEVELS = { "Off", "Events", "Swings", "Full" }
-	s:Dropdown({
-		Name = "Log Level",
-		Options = LEVELS,
-		Default = cfg.logLevel + 1,
-		Required = true,
-		Callback = function(v)
-			cfg.logLevel = table.find(LEVELS, v) - 1
-		end,
-	}, flag("LogLevel"))
+	choice(s, "Log Level", LEVELS, cfg, "logLevel", nil, nil, { 0, 1, 2, 3 })
 	toggle(s, "Movement Track Log", cfg, "trackLog", "Large second file, only for training the model.")
 	toggle(s, "Dry Run", cfg, "dryRun", "Decides and logs, never weaves.")
 	toggle(s, "Profiler", AS.prof, "on")
@@ -8284,6 +8443,23 @@ local unlisten = {
 		end
 		return function()
 			ck.send = nil
+		end
+	end)(),
+	(function()
+		-- любой наш weave (скрипт или клавиша игрока): помечаем замахи, окно которых ещё не кончилось
+		local wk = Packets.CombatWeave
+		local classSend = wk.send
+		wk.send = function(self, v)
+			local now = clock()
+			for _, sw in swings do
+				if now <= sw.tRecv + sw.we[sw.nWin] then
+					sw.weaved = true
+				end
+			end
+			return classSend(self, v)
+		end
+		return function()
+			wk.send = nil
 		end
 	end)(),
 	(function()
