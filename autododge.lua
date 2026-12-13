@@ -96,7 +96,7 @@ local cfg = {
 	enabled = true,
 	model = "New", -- веса логистической модели: "New" | "Old" (см. MODEL)
 	chance = 1, -- доля замахов по нам, на которые реагируем (weave и уход)
-	fov = { enabled = false, angle = 180 }, -- реагируем только на тех, кто в этом секторе взгляда камеры (град)
+	fov = { angle = 360 }, -- уворот только от атакующих в этом секторе перед персонажем; 360 = от всех
 	panel = true, -- панель статистики (видна, пока идёт фарм)
 	dryRun = false, -- считать и логировать, weave не слать (ворота canAct/кулдаун тоже не режут)
 
@@ -112,7 +112,7 @@ local cfg = {
 	-- порог по цене пропуска: M1 6 урона (в голову 9), тяжёлый 15 (23), граб-слэм 22-25 + контроль. Из pDodge=0.4 для M1 цена
 	-- ложного weave ~4 урона-эквивалента -> по формуле P/(1-P) = цена/урон порог тяжёлого ~0.21, граба ~0.14; берём мягче
 	-- (кулдаун 0.7с сам по себе открывает под следующий удар): тяжёлые и грабы доджим раньше
-	profile = { reflex = 0.30, feint = 0.35, danger = 0.5, minN = 4 }, -- пороги иконок профиля врага (Reflex: реакция с; Feint: доля отмен; Danger: сдвиг atkBias.b)
+	profile = { reflex = 0.30, feint = 0.18, danger = 0.35, minN = 4 }, -- пороги иконок профиля врага (Reflex: реакция с; Feint: доля отмен; Danger: сдвиг atkBias.b)
 	reserveBand = 0.15, -- M1 с P в [порог, порог+band) не тратит weave, если следом (за Weave.Every) идёт тяжёлый/граб по нам
 	whitelist = { enabled = true, names = {}, gang = true, allies = false, dodgeGrabs = true },
 	stunBuffer = 0.145, -- додж в слоу-мо (наш стан после увёрнутого нашего удара): weave принимается, если до конца стана <= stunBuffer + rtt/2 (по логам: остаток <=0.2с -> 70-88% slip, >0.2с -> почти всегда хит)
@@ -240,7 +240,7 @@ local cfg = {
 	-- double: второй клик в течение doubleWindow, пока замах ещё до окна claim, = отмена. Для врага (и чужого скрипта) это замах, которого не будет.
 	feint = {
 		enabled = true,
-		double = true, -- отмена вторым кликом
+		double = false, -- отмена вторым кликом
 		follow = true, -- после отмены сразу бить снова, как только отпустит кулдаун punch(); если враг доджнул — тяжёлый, когда успевает
 		doubleWindow = 0.3,
 		way = "auto", -- "auto" = в сторону твоего движения (влево/вправо/назад; стоишь или идёшь вперёд — назад); или 1 лево / 2 право / 3 назад
@@ -302,10 +302,16 @@ local cfg = {
 		ghostAccessories = true, -- клонировать и аксессуары (+draw call'ы)
 		esp = true, -- TargetESP вокруг цели
 		hitParticles = true,
+		hitCount = 1, -- множители HitParticles: сколько штук, скорость разлёта, сколько живут
+		hitSpeed = 1,
+		hitLife = 1,
 		icons = { NoDodge = true, Rewind = true, Reflex = true, Feint = true, Danger = true }, -- какие состояния врага показывать
 		ghosts = true, -- постоянные призраки истории цели (0..MaxRewind) + прицел "куда бить"
 		espMode = "stars", -- TargetESP: "stars" (звёзды кружат) | "circle" (Jello: кольцо от головы до ног и обратно) | "starorbit" (звёзды на орбите, соединённые тонкой линией)
 		outline = true, -- Highlight-контур цели (-2..3 fps)
+		espBlur = false, -- размытие маркера TargetESP вдоль движения
+		espBlurLen = 1, -- длина размытия (множитель выдержки)
+		espStroke = false, -- тонкий тёмный контур маркера, чтобы не сливался с остальной отрисовкой
 		iconStyle = "glass", -- иконки состояний: "tile" = 3D-плитки в ViewportFrame, "glass" = стеклянные капли (Drawing Image, без ViewportFrame; падают без деформаций; F10)
 		ghostDelay = 0.25, -- призраков новой цели клонируем только после стольких секунд её удержания (в толпе цель мигает: клон+destroy = просадка)
 		hitFx = "drops", -- HitParticles: drops | shards | stars | comets | sparks | confetti | embers | lightning | shockwave | mix (клавиша ])
@@ -1641,11 +1647,11 @@ local function scheduleThreats(sw)
 	-- кулаки не в руках: достаём СРАЗУ по приёму замаха рядом (equip ~0.8с). Раньше — только в момент решения при P >= pDodge,
 	-- то есть позже; в логе 74 из 287 решений = blocked (canAct = false), среди них граб-дайвы по нам
 	local now = clock()
-	-- решается один раз на замах: вне сектора взгляда или не выпал шанс — по нам не реагируем ни weave, ни уходом
+	-- решается один раз на замах: вне сектора FOV или не выпал шанс — по нам не реагируем ни weave, ни уходом
 	if inRange then
 		sw.ignored = math.random() >= cfg.chance
-		if cfg.fov.enabled and not sw.ignored then
-			local look = Workspace.CurrentCamera.CFrame.LookVector
+		if cfg.fov.angle < 360 and not sw.ignored then
+			local look = Repl.getLocal().root.CFrame.LookVector
 			local mx, _, mz = sampleAt(myId, sw.tRecv)
 			local ax, _, az = sampleAt(sw.ent, sw.tRecv)
 			local dx, dz = ax - mx, az - mz
@@ -2851,6 +2857,9 @@ local V2 = Vector2.new
 -- ICONS BEGIN (генерится tools_vfx_png.py: PNG base64 пяти оттенков кольца и звёзд; как BRM5/nextgen/esp/icons.lua)
 local ICONS = {
 	["Ring"] = { [128] = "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" },
+	["S0o"] = { [64] = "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" }, -- тонкий контур по форме звезды/кольца (Edge Outline)
+	["S45o"] = { [64] = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAFXklEQVR42u2aTWhcVRTHf+/Ny7SxoSYxadrUKhVTJKAxTSkauhC1CgWhIoguXSluXXThWsHuiiC40oWgiKUFoaDWICJVijaNYNBUFO1XEmtMYz/sZGaOi/lfvAyNyZu5MxnNe3Bp35uXc879n897zovMjLV8xazxKwMgAyADIAMgAyADIAMgAyDtlQOiFtpHJJlSX0mNoDlmBpRbQIkOgNTy1GIB3cBjQL8ATFZx845/v2TqbqQLJEA7sAc4CBwChoH1Qj9ustZz4j0sWQ5KtvY0SkmjvZL+nQKmgYeB7cCbwGHgDwlWkik22te7gKeA5yXHKcm26Mm6/GVmaVZsZu1mttfMpszsuplNm9khMxsxs41mljOzRO8SaMWimROPEfGclgxTkqk9Ld+ohn5AAmwAngFeBnqBG8BPwLvAEWBGzxa94OSv5bTsrxLQBqwD+oAngWeBu/TsN+AV4D3gKlBMZVI1NkQS4DbgNZnhDUXfIvAr8DHwKTAJXAcK2khZm1oqXpQFkPPxvHx6EHhEge4O8Y8FwGHgAPB72s3XA4ATcBh4Q9H3LeBO4FEJtigAvgQmZCEzAqPsbRYPlFib7pOGh4AHBUCbgD4O/AI8B8wBLwLjHsANrwPwNPkDcFRCbAZeBd4GHgL2AvcC9+lvisB54JzMdk7WgbTcLXe6HdjqyWbAj8AnwGfABeAlZYCjkqFcaz0S1dETdBq7B3hfFvG0InEO2KjN7wLuBwaAnhVUkAZcAs4Ap4GvgW+BBWl5h/iVxO/7egCop4hxVnAB+AJ4AhiVtopKlZf0W5sA6ZOl9ACd0jyyhHm9Py1XWZAbFUQvL2BHRetD8a6rGg1RxV0FjgH7gMeBDxSQTFr6C7gGXJYLxF7hFFWV1KUqbcZe5igIuH36/Zh4111KUqcVLKoImZWpb1dRVK4qSCIv8JX/xfz95QORyI2GZCGnxNtW8zhs2thl4KSi/5BMPr7Juw6U4hKrVJUdqrPOoIA4KZ7RagPgNFsAvpHwQ/LX0FdeFoZ4FUIcyUMA4LR6RvSclkqBegauGkxEOxKvUoijeAgAXLA7C1xRHu8OfDqMRXOreJwNdegKJWRJaewi0AFsCtg1cifATaJ9UbxKrdITdLV7WdEf5WkCAuDTdBkmbiULcNF4TvedDbCATt3PedmHVgKgLP8EuKUBWcDRvOJVoVlbvFUAcHGgQ/fXGiCro9kRyv9DAxB5Xdn5gL1B87IM4hG1EgCRF5W79GzBEz4EAD7NLi/rRK1iAS5Kb1GQmm2ABcyK9hYvy7SMBeSAbfLPc0pVISdGZdE8Lx7bQqXZOOCQYkCCTupklwtoATnRnNT9QKhhTKhKMA+MiN6ETmqhr4JaZIhXPgTASaAK8FZgN5Wu7YQaFeVl+v0raYhUnzidde0Wzz/rzQhxAAtqA3bqsHIa+NlrauS8Hn7kuYsbdKzXWqdnuap3E8+VijoGT1DpLe5covHS9J7gBvXpcsBHKljyMlk33Ki3KerczPUfd4nn5+oMrQoATlP9VKayC8AJaT9RwdKItvgJ/X+PeC94dUFTAYik/f3S5hH55Aj/DEbu9jbsxmYrHYyMat1sMHKcyoxwP/C6dwgjG401CYA1PRz9X43H1/wHEmmEiCTEoJmNmdm8mY2b2Qtm1qvfEr1Hg1bk8ekV73HJMibZUsmQpDzxtVGZzm4GxhQDvpOfN+OTOVcQxQqA7ygAHqAypd6hQoyVukItMaAHeECRfcYLfqzSZ3KxYsMQ8JVqiIYGwdib/LTah5LFtPIkdYzCyg38HK6W7xRoZh2QdYUzADIAMgAyADIAMgAyADIA/uvX386xHpKGI420AAAAAElFTkSuQmCC" },
+	["Ringo"] = { [128] = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAKVElEQVR42u1dzXITORBuy/F6Jk+QkIILLwDhmL3wWBySAz7sW+UC1yXc4URqCQ+wJE6cWHvp2RVaSdNqSTMau7tqiiTU2CP1p6+/af30TGsNYvtrSrpAACAmABATAIgJAMQEAGJ7Zgc7DOxZ5s/UALAVANTv7AUAHGPbZhmd/wgANwCw2SVQHEzc6bazFf5+jv92TkqxDkQ3ALDCf7cOUEwSDLMJZQJtpy8dzu5AfWw47TEBBDPP54EDFPdTBMMUAKAA4DeP0xcAcERwzjbhu/tA9gOd7gLDQ+1AqBUA5mg/AYAXHqe7On8biNkc6wszoef5BgB/1cwKNQKgcYz25wDwDDsxNOJKCTSf0PQx0gwAvgPAteMZ1wIAfyc3APAaO43aoWONrpAm8QH2HACuEARbAcCvMb6j+hUAvMLOvZkIpfaFrGN83s/4964do2uEsQHQWB32HH/fGp2VU1RREkQ6w3fYorUDtULHX1uAXu8bAGy67ygTDKrv6PKe6RROgihnwqf7/iWxnaOEhTEA0DjoPsfIMB3OSRBREz4cQFCYbhQ2GBoALQCcGqPB1wlUqndlBOeMBFFMwueJmQH0aR0T/OcA8AkA7nYRAC0AvAGAP5AS7YbH0GAoOQQRztxGJHzMz0lJ+rjCXzcQrgDgHQD8ORQIhgKA7XxgUp89ivoygjEJIkrYCGUAY9nLFQphaBAMAQCX87tGfiKOepfj+5JDTwxBFxKOc2LSJwYIHRucevqnOAhKAyDkfGrjGo/joSc5lCsb6BKXrqQPeICwHqifeKa1LnW1WuvftdYftNZ/4/UB/9YS7lda60Ot9ZnW+lJr/UVr/ROvL/i3t1rrl1rrRms9x3ug8KXwuxr87reB5zvDNqgB+ot11ep8s3M/4v23HscP4fQQGFxAuMVn/mg9a3UgqNH5rTXqfZ05puP7gOAC7VlE+wcDQU3O7yjfvP+WSadjAuHQA+CuHyhtGAwEORvfJDy0a/RwKLSWK0d7QiBoagPAHBt1yXB+m2HE1MwGIUZrGSC4xL6e1wSAQ0T2V4bzUzpoClcfwGP76Cv29WEtAGiYD+hC91QpnxsSqCDwDbBmbAC4qJ9CUaH4NlXK54QEKgi4/VwcAA0Dmc0YCY/KQgJH3PmYthkLADYqKdSfIhZ3HQSUEW2HgmQWSNkcusT8/Av8/Rte9xH3DD79WYndYZvfYR+A0S/LwH33Rj9T7ykyF8Cho6JqdqIX5+2pySkIOQzQTYu+N2auOlRuAjN69mwXhTF23ewR/Rr76A32mcs2jnveo0/mQ50PsDQWRlwBwAVOfT55AHNiAabvnn2xJ+yDCyMUdA498TjUdc8xNwyohK1SC1yIcWEs7IiN+2sQWzP0wBr7/AJ9YPqkKAC60XyOq2E2xkIMH/WfIqKPLMDcie9/EYWmQ4+wz04DocBc/HKEPjmJDQOKMfrN0Rxyvov6Je7H6YH3PU7tQGCyxqIUAMw1cd1oNtff9YFF4n68Hgg59clYA/nDYIEoMagSxF9I+duhgqIVxP4f2/uo3X4jiBaDKkH8rQKjecFIEomFkz2LAGusuGJQMel/Ezh8wTX6V0L90aFgFcECthgkhwHFpP+Q+PON/o34lmybCBawxWBUGFAJ9O8Sfz6hKKM/Dwu4RrYtBqPCgMpM/zFCUSyOBUIjmx0GYhmAQv9UoSgWxwJ9I9sOA4vcGkA79t6lMIUYjQUoI/vJ8o3OrQGU44FSmEIs7rWQMrJt36hcALCpZ9vzeX1MIRYXBuyRHfLZ1uMzNgDsLdEzIlCE/suEAYpjZ5bP5rkYAHqSPzZQtuK7bLYlOnYTKwRVJgFIBYpYGguEHMsSgopJRSlAEUvXASk+SpoN3GZ4UxBL0wFAFIKD1gyKeVMQ4+sASFn+VQoAMW8KYpBcveSYs/BjKAYQATiuEBy1bJwIwDqE4Kh1A0UADicEqy0cKQKwvBCUyqFi9QJAQDUhf+X+wKzvqGLl+1bV/I4qBsVzLarmd1Sx8rkWVfM7qhgUz7WoESYrxNJ8tRmTAdTQkxVirGV5xfcGihCsUwAW2xtYZDmSWFYByHpTUAWXI4kOyBv/iyzLU4WWI4kOKBP/sy/LUwWWI4kOKBv/sy7LU5mXI22425TFgLotf5NzWZ7KmOpN2qYslm1bflSqWDFTvTHblE8kDLDp/4S5LZ+cKFKRqd7Ybcqso8vEoo/kozJFMgNsIk+rEBbIM/p/lNqWrxK2KS8znW8jln7O0pK7LV8xZvz6wkDsKVdiaaessek/ZW9g7AGG6YUN9uu1jzr6Y4Vi8mwgVeC5WKDv8GMx9+HaMQdyRp/KopgLPyhn024Yhx8L9dMLccSe3ZyFAWKOLgsdfiyhgFZXoe9w7eQj+VSmo8uWEYcfd6GgFZ//a22grsK6x/lJR/KpDEeXUQobxNbF2be4H1tPydYK7GViKsPRZZwaN6IH+PWUXPewj+RTCauAqYUNuHVx9jXu99VT8hXi4K0SzljzjlP5ch+rhqbUUeRUay1WOZRTxTKkB/ZJFLbMOorL7IU4pHi0FI+W8vFSPj6ZBTg1gV0g+Ij3vkxFdmVXg216i22MZb7DnPWCcwMgRdzZILjVWn9BdJ/tSEhosS2X2LbbxD7KWnQ7VyNdFBXTwFAHTTUkuCg/FuAulsxC/bkBkCrufBQ51ZCQoz1csTgaAPoeus0wYmpng64NqYzWDvWmNPRrTpsQM+3RoypzvGvUczRNO+Rr8hjvui2TQs3OrAUItuP7QFuV80sCIEdjXHT6Ey8XEOYDgUHhd7kcbz9fTNhqx0iQzbTWQ6c8zQmPO+J06QmmP88B4DkAPMP/+w4A18ZKmHtrWlRD+uGKCv7baWOufzjueZ5vOKO3HqifWFYaAH2N6xY8bAlO+M0DBI0LIjaOXbGPjnnyECiUta2qc/iBY/vVAufiZx7HPxDb1c3tD+78oQDgA8Fn7MyYkeICgumMbm780fi5A8QWnf/oWTxhOnuG32U6HPD/up9t0MU43ma2FQC8Gtr5QwLABQKFHXaNnXxFZAMTCDYduxxlAsIFCvA4O/Q5N46w8xDx7A32wQqZ7ATvHdT5QwPAXPtmN9xmg5jOnPVQdciZ2tj5TAWNHVp0JGjtUW8PhE9DOX8MAPioz+yEWAEVEmshOteO7e/UsBErLl1C1gf+9ZDOGAMAPhq0lXQXFu6Zaj4k6GaB41VihWPf9y+J7VyPcdT+WACIGRmcOEsFhQ8Eqd9h65OcTLdTAAjFxpkxEm2lvcn0jp+zDZ0Wcb2hHOPzcrXOTgPAFxZC79p20mcMMNgC1JUcsnMUo9J97QAwwwK1Q30ZQMgMCp+eWBKTQ+Yzrmvq7BoBQKHUI08yhpLwAeZBTb43itDz1BqyqgcANenjywD6Ej6c7+7LKYQY6aH2IlpTAAAl5lITPpwqKNQE0diaZOcB0JcBpCZ8OCCgJIj0FEvmTRUAqQkfYFTqeCwsNAUABUGRCwQ7VxTzAEAqbILUoRETAIgJAMQEAGICADEBgNje2D8x0smZGsPSdwAAAABJRU5ErkJggg==" },
 	["S0"] = { [64] = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAFEklEQVR42u1ba1PjSAxsgVmCQxJgubv//+e2il2OvMfAEfd9OA2n1c44sHFiHnaVaiYJsdOtlkYjGyGJz3wc4ZMfPQE9AT0BPQE9AT0BHR0kr0hefWYFDNU6O4qOCSi7DoGiY8Bl5v3wkQiw4MR9dpZ5vzwUGcUBgEsKJMkxgIHOJyKycETRnSe8FwJywP04MgoYAVhFbracN7xlAkoHVBpUMIwK0Lk47/vRXiO8xWWwNKCtHfmR5KWCPlMb6ntHme94K9+aAlLg0fDe2BAQFTAGsDTepvP8XpRQ7NHzKQPJkcZ8aQgoAYxIjkVk6QhggozWSCgOAN7L+ALAuXq9NAo418+CA12/4DeELggoXwj6eU7ywsjfK2AIYEyyEpGZ8/o2Mn6bhLZyQGPSU/ADAJcq/3O3DxgCqAA8Angk+SAi946AWs9lSWBXOaDckvAs+Di/Vu+PDAkxBM4BPAD4R+0JwDcD0IIXA152VUHRoudTYXCky96fGt8TAz6aJ2ADoCa5EZHv5lp1prbYSQnFjt5HDrQB/4dKf6IKGDsSIgGPEXw0khSRH4nfkFPCq1XQhgKySlDPXxrvR/CWhFgKPxkCnhPgfxzITeYaqUrxICHQVOzEhHdtgFvvT9wIAPcp8KZyPAZwKyJVAwm/FQrFDrV+ahsbl7pLB9KC9waN/00CvA2rguRURKYJZ9jvvCoMirbkrxXehcv0Vu4W9IUxaPzXDeCPAZwA+ELyDMBMt887h0HRQmNz4mI6VnUjM1oFRIVcAfiqp3nKgD824E8AfNEdZKmELxKK2D8B2swYmWJmaKq50pBwbkiw3r8CcE3yBABE5NrGvAFeKOhTtTNzvRGAiXaV1wCWIjJvnQC9QAQWy9eBG6OV5keWjgSrgK8RvF5jICJ/OcADPc9KLSjQSueVsXsAFcl783kAsBaRu/7GSFMie+UDEqV+Z9JSCAw0BO4B3AK4AzADMFdbGgWsVAHBjWsXAtz7KqAZeKVkXCaSYKVL24Nm+Fjk2LUeKnso+L8BTA0BC7VIwtKQEF/HJPiSbfN+VgFlfamJMS6Dj2Zjs2kocuL17xT81Hg/KiCSsDSv4zJYo8OOkF1/qZ2cQLIyBNja/pcKTxMe1OvR814BC/M6FkKbRL/gIAQEVw36LSlFZEbyQWWfAy+6zJ3qe/OELcx8ZkphJhxh5wfZDNGVoT+ZJrVvJDcNFd6xaYvPnacXRhVT3QzVDX1CdlUJMkeCEvGd/y8zHnxhOkI21hfG63e6HeYW8AfNAcHd/fFtK58kf5D0vYJjjf94N2hlwEcCpgq+TlhOAaELBfj5Lw1MEbnRLa3d2Jw6AiIJc83yN+Y8dYMK2MUqEBJ3fZsamKJrfWE2NqfGYyu3zN0a0H5MeZ5dd4Xp2lW+gSkiUpGcqvS/6J5hrZ/b4mZqsr0HXrfl+TYICA336FINTBGRqe7nB6ZihClrbWWXA52y0NWdofCCG5WejJnZLwSngJkWOXgB6J3BtxUCORKYujcoIgtzf9AqYKnlLTMEoG3wbeYATwITfXsbDgvdGVZGAQtXNKVAo03wbT8gsU0Jz6PmgitLgGtt5UhAm+D38YRITglMtLDX2smJczaAt2N4688IhS3PANKUv5WZ15m/43t7SCpHxE95QUTm2sNDopnJj/CYXAqAV0WV2dCEj/qkaMi8DsDnfFY44JM9K+yPNd5ZWxz9P0z0BPQE9AT0BPQE9AR8mONfwj+slEprYpoAAAAASUVORK5CYII=" },
 	["S45"] = { [64] = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAFHElEQVR42u2b22sbVxDGfyNLvshOcV1MSkIxxZTQpHXbkIdCS99K/+bSt5JCHkybNk1KCaaY4ODEyBdJlnzV9MHfmuPNaiXtri2CdmGwtGjnzPedOXPmzKzN3Znkq8KEXyUBJQElASUBJQElASUBJQEDL3dfel9AjWKrjZIKu/uKmW3msK0+5O86OcCPZKONehZw9/tm9iIjaBt2mCxkZLBtdAI00CMzWx8SuPUBbymgw+8+DBFD2lQMARrwBzP7dQTgNqQX+IC/nRFsuT4CNPBPwG9m1g7Ah0DTwKd5QBL48HNH4y8A35nZz1kx5CVgAfgR+N3MdhJA2wie4APAX/nu7svAQ+CXYAJuloAo6gLfA38Bb8ys24eELAS8A97d54DbwBrwOOeulJ8AoO7uq8C3wAugAeya2UkKAZay/hMJcPdpYAn4CLgPPDGzjTxbJkA1L3iBeSPwj4B/gUV3bwFtMzscwgv6zr67zwMLwC1gEbgHrGtMkw2dcRAQgTcz67p7Q+C/AV4CTaDj7kfAEXACHJvZaZoHuHsNmAGmgVlJHfgA+Az4A2jEllpmEvJ6QBjRdzVDL4GvgQ2gDXQF/gQ4c/dzoCfx4PmKZEp2TUvm5AGrwFNgX2NZQu5wYwTU425tZidy+6bAfwX8BxzKA06BM+A8AO+xuBASUNPszwOfAn9Kd0vxJR5IM3lBtYCZD6UtI9oC/yWwqXsnIxIwLVArwLOY7ngg9Zv0gHq//d7MDrXmu5r5TeAL4JXunQ5JQE2u/wnwt3R1gaNYUI3AZ44FRXhA3BOigHckY14BD4At3TsbQEBVrn8XeC4doc5wLM8bC6o5XT9pGUQB71R/uwL/AHite+d9CJiS698R+G5MV1Ju4Qnb6bURUB+QzxtwrFmO5FQz91okbOteEgE14GOBDwNnJMd9xgz1jLQMqgW7P2Z2qq0ulDPN3rZI2NG90PAqsCzwYcC8FOUQFLkMisoD4kb1EuRcM7rj7p+b2Z7uA1Tc/UMz+ycWKONiA1LpG40BpBjUSzjMRHJmZnsCHKV/iJCzlOd6KYRn9oIiPSCe26dJz8zo9S4wVSqVQaTF40VZFh/3EhhUzrIBUnH3aOajJVAZ4jmKyP+LICBcc55gVBqYqtb/ZRA0sygIbqeR1qd24HmIqRY8+5FUEiRKcZcV7a9sgwK/DLzVb5N09CN8LEsg0Qt0np+KSXS4iZKcfonQW/2moWeu6HH3mpmdFzX7WQjoxLJBTziVzUhvNXasvRMkOWmpcEO/3dOzoa4Zpcdp1eTOTcUAEjzAg0JGLSho3A3S22EOQ3t6Zj+ma7pfsXRcMSBpGcwG5ay6jrTPMxyH9/XsQUxnYe6flYBOrPsTlqznZeScKjkrOs9nLYgcSEdTOmfdfd7Mmn08oDMODwg/L4icBZWxnhVQEmtKVzPQfVDUjpCVgE6866u6/S1Vb1dVw3unKBo76AxbFG1KZwtouvu0mR3FSBhrVdjVtFhU6fppVBbX7BdRFm9Jd1tjbY07D7j0Anevc9Gxuae6/b4MHrkxon2+m9AYaQr8PaDl7rvS7eNqjIQk3OaiXbVedGtMAe8gaI21NFZUfh9rawx1adeAJ1xjc1RrfsvddwV+zd2beZuj1ZzgF7hoUT+OtceTMsRC2uNy+w13bwIP3b0xtvb4RL8gMdGvyEz0S1IT/ZrcRL8o6e5LZrbLe/Kq7LC2WvlfY5Rvi5cElASUBJQElASUBJQETOb1P5HZGY01rCJNAAAAAElFTkSuQmCC" },
 }
@@ -2895,6 +2904,7 @@ AS.paint = {
 	future = Color3.fromRGB(60, 255, 120), -- призрак «где цель будет на сервере»
 	miss = PAL.steel, -- призраки и тропа, до которых не достать
 	outline = { color = PAL.mint, alpha = 0.65 },
+	stroke = PAL.ink, -- контур маркера TargetESP
 }
 
 function AS.grad(name, t)
@@ -3266,7 +3276,7 @@ local function cloneGhost(model)
 end
 
 -- горизонтальное кольцо-спрайт в мире (zi — слой Drawing)
-local function scanRing(x, yy, z, R, alpha, t, zi)
+local function scanRing(x, yy, z, R, alpha, t, zi, stroke)
 	local cx, cy, zc = pt3(V3(x, yy, z))
 	if not cx or alpha <= 0.01 then
 		return
@@ -3275,6 +3285,9 @@ local function scanRing(x, yy, z, R, alpha, t, zi)
 	local dx, dy, dz = x - cp.X, yy - cp.Y, z - cp.Z
 	local sinE = mabs(dy) / msqrt(dx * dx + dy * dy + dz * dz)
 	local w = R * vis.f / zc * 2.564 -- кольцо в PNG лежит на 0.78 полуразмера
+	if stroke then
+		pIcon("Ringo", 128, cx, cy, alpha * 0.75, w, zi - 1, w * clamp(sinE, 0.1, 1), stroke)
+	end
 	pIcon("Ring", 128, cx, cy, alpha, w, zi or 0, w * clamp(sinE, 0.1, 1), AS.grad("esp", t))
 end
 
@@ -3307,7 +3320,7 @@ local HP_PARAMS = { -- n, life, drag/gravity задаются в burst и sparks
 }
 
 local function hpRing(pos, delay, R)
-	hpRings[#hpRings + 1] = { p = pos, t0 = clock(), delay = delay, R = R, life = 0.45 }
+	hpRings[#hpRings + 1] = { p = pos, t0 = clock(), delay = delay, R = R, life = 0.45 * cfg.backtrack.hitLife }
 end
 
 local function burst(pos, from, ground, power, style)
@@ -3316,22 +3329,24 @@ local function burst(pos, from, ground, power, style)
 		st = HP_MIX[math.random(1, #HP_MIX)]
 	end
 	local now = clock()
+	local bt = cfg.backtrack
+	local count, speed = bt.hitCount, bt.hitSpeed
 	if st == "lightning" then
-		for _ = 1, mmax(2, mfloor(3 * power)) do
+		for _ = 1, mmax(1, mfloor(3 * power * count + 0.5)) do
 			local a = math.random() * 6.2831853
 			local dir = V3(mcos(a) * 0.8, 0.5 + math.random() * 0.9, msin(a) * 0.8).Unit
 			local pts, cur = { pos }, pos
 			for k = 1, 6 do
-				cur = cur + dir * (0.3 + math.random() * 0.15) + V3(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 0.5
+				cur = cur + dir * ((0.3 + math.random() * 0.15) * speed) + V3(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 0.5
 				pts[#pts + 1] = cur
 			end
-			hpBolts[#hpBolts + 1] = { pts = pts, t0 = now, life = 0.22, ci = math.random(1, 5) }
+			hpBolts[#hpBolts + 1] = { pts = pts, t0 = now, life = 0.22 * bt.hitLife, ci = math.random(1, 5) }
 		end
 		hpRing(pos, 0, 1.0)
 		return
 	elseif st == "shockwave" then
-		for k = 0, 2 do
-			hpRing(pos, k * 0.07, 1.6 + k * 0.5)
+		for k = 0, mmax(1, mfloor(3 * count + 0.5)) - 1 do
+			hpRing(pos, k * 0.07, (1.6 + k * 0.5) * speed)
 		end
 		return
 	end
@@ -3339,7 +3354,7 @@ local function burst(pos, from, ground, power, style)
 	local away = V3(pos.X - from.X, 0, pos.Z - from.Z)
 	local base = away.Magnitude > 0.1 and away.Unit or V3(0, 0, 1)
 	local fast = st == "sparks" and 1.8 or 1
-	for _ = 1, mfloor(prm.n * power) do
+	for _ = 1, mmax(1, mfloor(prm.n * power * count + 0.5)) do
 		local a = math.random() * 6.2831853
 		local out = base * ((2.5 + math.random() * 5) * fast) + V3(mcos(a), 0, msin(a)) * (1 + math.random() * 2.5)
 		local up = 2.5 + math.random() * 5.5
@@ -3349,10 +3364,10 @@ local function burst(pos, from, ground, power, style)
 		sparks[#sparks + 1] = {
 			st = st,
 			p = pos,
-			v = V3(out.X, up, out.Z),
+			v = V3(out.X, up, out.Z) * speed,
 			t0 = now,
 			ground = ground,
-			life = prm.life + math.random() * prm.life * 0.45,
+			life = (prm.life + math.random() * prm.life * 0.45) * bt.hitLife,
 			ci = math.random(1, 5),
 			r = 0.07 + math.random() * 0.12,
 			bounced = false,
@@ -3365,7 +3380,7 @@ local function burst(pos, from, ground, power, style)
 		}
 	end
 	hpRing(pos, 0, 1.2)
-	while #sparks > 220 do
+	while #sparks > 320 do
 		table.remove(sparks, 1)
 	end
 end
@@ -3529,6 +3544,31 @@ end
 -- TargetESP рисуется выше всего остального (тропа/рамки z 1-2, иконки 3, частицы 5-8, радиус 0-1)
 local ESP_Z = 12
 
+-- Motion Blur: путь point(u) за выдержку (u = 0 сейчас, 1 = конец выдержки) полосой, сужающейся и гаснущей к хвосту:
+-- широкий слабый ореол + узкая жила. Копии мягкого спрайта тут не годятся: при малой альфе звезда растворяется целиком.
+-- Выдержка в секундах TE.t: быстрее маркер (Speed) — длиннее след
+local BLUR_N, BLUR_T = 12, 0.6
+
+local function teStreak(point, a, col, width)
+	local prev = point(0)
+	for j = 1, BLUR_N do
+		local cur = point(j / BLUR_N)
+		local f = 1 - (j - 0.5) / BLUR_N
+		seg3(prev, cur, col, width * 2.8 * f + 1, a * 0.3 * f, ESP_Z - 3)
+		seg3(prev, cur, col, width * f + 0.5, a * 0.9 * f, ESP_Z - 2)
+		prev = cur
+	end
+end
+
+-- Edge Outline: волосяной контур по форме звезды. Сам спрайт под ним кладётся вторым слоем, иначе на ярком фоне
+-- остаётся пустая рамка
+local function pStarEdge(x, y, alpha, size, f2, color)
+	local ink = AS.paint.stroke
+	pIcon("S0o", 64, x, y, alpha * f2 * 0.7, size, ESP_Z - 1, nil, ink)
+	pIcon("S45o", 64, x, y, alpha * (1 - f2) * 0.7, size, ESP_Z - 1, nil, ink)
+	pStar(x, y, alpha, size, f2, ESP_Z, color)
+end
+
 local function teScan(x, feet, z, hgt, a, flash)
 	local ph = TE.t * 3.1415927 -- период 2с, как в оригинале
 	local sn, cs = msin(ph), mcos(ph)
@@ -3538,7 +3578,16 @@ local function teScan(x, feet, z, hgt, a, flash)
 	local boost = 0.8 + 0.2 * flash
 	-- оттенок зависит от высоты полосы: пока она ползёт по телу, цвет перетекает; шлейф чуть позади по цвету
 	local hue = TE.t * 0.12 + (yb - feet) / hgt * 0.5
-	scanRing(x, yb, z, R, a * boost, hue, ESP_Z)
+	scanRing(x, yb, z, R, a * boost, hue, ESP_Z, cfg.backtrack.espStroke and AS.paint.stroke)
+	if cfg.backtrack.espBlur then
+		local exposure = BLUR_T * cfg.backtrack.espBlurLen
+		for j = 1, BLUR_N do
+			local u = j / (BLUR_N + 1)
+			local y = feet + hgt * 0.5 + msin((TE.t - exposure * u) * 3.1415927) * (hgt * 0.5 + 0.1)
+			scanRing(x, y, z, R * (1 - 0.06 * u), a * boost * 0.3 * (1 - u), hue, ESP_Z - 2)
+		end
+		return
+	end
 	for k = 1, 3 do
 		scanRing(x, yb - dir * k * 0.2 * vm, z, R * (1 - 0.03 * k), a * boost * 0.5 * (1 - (k - 1) / 3) * (0.3 + 0.7 * vm), hue - dir * 0.05 * k, ESP_Z)
 	end
@@ -3550,7 +3599,19 @@ local function teStars(x, feet, z, hgt, a, flash)
 	for i = 0, 4 do
 		local sp = (1.1 + 0.35 * (i % 3)) * (i % 2 == 0 and 1 or -1)
 		local sy = feet + hgt * (0.5 + 0.4 * msin(TE.t * 0.9 + i * 1.7))
-		for e = 1, 3 do
+		local blur, edge = cfg.backtrack.espBlur, cfg.backtrack.espStroke
+		if blur then
+			local exposure = BLUR_T * cfg.backtrack.espBlurLen
+			local _, _, pz = pt3(V3(x, sy, z))
+			if pz then
+				teStreak(function(u)
+					local t = TE.t - exposure * u
+					local th = t * sp + i * 1.2566
+					return V3(x + mcos(th) * R, feet + hgt * (0.5 + 0.4 * msin(t * 0.9 + i * 1.7)), z + msin(th) * R)
+				end, a, AS.grad("esp", TE.t * 0.3 + i * 0.4), clamp(0.8 * vis.f / pz, 9, 40) * 0.3)
+			end
+		end
+		for e = 1, blur and 1 or 3 do
 			local th = TE.t * sp + i * 1.2566 - (e - 1) * 0.28 * (sp > 0 and 1 or -1)
 			local px, py, pz = pt3(V3(x + mcos(th) * R, sy, z + msin(th) * R))
 			if px then
@@ -3559,6 +3620,9 @@ local function teStars(x, feet, z, hgt, a, flash)
 				local sz = clamp(0.8 * vis.f / pz, 9, 40) * k * (0.75 + 0.35 * tw) * (1 + 0.25 * flash)
 				local f2 = 0.5 + 0.5 * msin(TE.t * 3 + i) -- перелив между лучами 0° и 45° (и между двумя оттенками)
 				pStar(px, py, a * k * tw, sz, f2, ESP_Z, AS.grad("esp", TE.t * 0.3 + i * 0.4))
+				if edge and e == 1 then
+					pStarEdge(px, py, a * tw, sz, f2, AS.grad("esp", TE.t * 0.3 + i * 0.4))
+				end
 			end
 		end
 	end
@@ -3584,12 +3648,27 @@ local function teOrbit(x, feet, z, hgt, a, flash)
 		local cur = orbit(i / ORB_SEG * 6.2831853)
 		if prev then
 			local dz = zc and (vis.cf:PointToObjectSpace(cur).Z * -1 - zc) or 0
-			seg3(prev, cur, AS.grad("esp", TE.t * 0.2 + i / ORB_SEG), 1.2, a * (dz > 0 and 0.15 or 0.32), ESP_Z - 1)
+			local col, back = AS.grad("esp", TE.t * 0.2 + i / ORB_SEG), dz > 0
+			if cfg.backtrack.espStroke then
+				seg3(prev, cur, AS.paint.stroke, 3, a * (back and 0.2 or 0.45), ESP_Z - 2)
+			end
+			seg3(prev, cur, col, 1.2, a * (back and 0.15 or 0.32), ESP_Z - 1)
 		end
 		prev = cur
 	end
+	local blur, edge = cfg.backtrack.espBlur, cfg.backtrack.espStroke
+	local exposure = BLUR_T * cfg.backtrack.espBlurLen
 	for i = 0, ORB_N - 1 do
-		for e = 1, 3 do
+		if blur then
+			local th = TE.t * 1.25 + i * (6.2831853 / ORB_N)
+			local _, _, pz = pt3(orbit(th))
+			if pz then
+				teStreak(function(u)
+					return orbit(th - exposure * 1.25 * u)
+				end, a * (zc and pz > zc and 0.6 or 1), AS.grad("esp", TE.t * 0.3 + i * 0.33), clamp(0.8 * vis.f / pz, 9, 40) * 0.3)
+			end
+		end
+		for e = 1, blur and 1 or 3 do
 			local th = TE.t * 1.25 + i * (6.2831853 / ORB_N) - (e - 1) * 0.22
 			local px, py, pz = pt3(orbit(th))
 			if px then
@@ -3597,7 +3676,11 @@ local function teOrbit(x, feet, z, hgt, a, flash)
 				local tw = 0.7 + 0.3 * msin(TE.t * 4.5 + i * 1.9)
 				local back = zc and pz > zc and 0.6 or 1
 				local sz = clamp(0.8 * vis.f / pz, 9, 40) * k * (0.8 + 0.3 * tw) * (1 + 0.25 * flash)
-				pStar(px, py, a * k * tw * back, sz, 0.5 + 0.5 * msin(TE.t * 3 + i), ESP_Z, AS.grad("esp", TE.t * 0.3 + i * 0.33))
+				local f2 = 0.5 + 0.5 * msin(TE.t * 3 + i)
+				pStar(px, py, a * k * tw * back, sz, f2, ESP_Z, AS.grad("esp", TE.t * 0.3 + i * 0.33))
+				if edge and e == 1 then
+					pStarEdge(px, py, a * back * tw, sz, f2, AS.grad("esp", TE.t * 0.3 + i * 0.33))
+				end
 			end
 		end
 	end
@@ -4575,6 +4658,15 @@ local function hitBurst(pos, heavy, head)
 end
 
 AS.hitBurst = hitBurst -- onHit (выше по файлу) зовёт через AS
+-- кнопка Preview: всплеск в 5 стадах перед персонажем. Без Repl.getLocal: вызов игровой функции из потока UI урезает его права
+AS.hitPreview = function()
+	local char = game:GetService("Players").LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root then
+		local from = root.Position
+		burst(from + root.CFrame.LookVector * 5, from, from.Y - cfg.bodyLow, 1)
+	end
+end
 
 
 return add, destroy
@@ -8169,7 +8261,6 @@ AS.buildUI = function(ctx)
 	s = card("Main", "Right", "Feint", "Cancels your own swing to bait a weave.")
 	master(s, cfg.feint, "enabled")
 	group(s, "Manual")
-	toggle(s, "Double Click Cancel", cfg.feint, "double")
 	toggle(s, "Follow Up", cfg.feint, "follow", "Attacks again right after the cancel.")
 	choice(s, "Weave Direction", { "Auto", "Left", "Right", "Back" }, cfg.feint, "way", nil, nil, { "auto", 1, 2, 3 })
 	group(s, "Automatic")
@@ -8181,8 +8272,7 @@ AS.buildUI = function(ctx)
 	choice(s, "Weights", { "New (53k samples)", "Old (81k samples)" }, cfg, "model", "Hit prediction model. New is trained on the current game version.", nil, { "New", "Old" })
 	group(s, "Filter")
 	slider(s, "Dodge Chance", cfg, "chance", 0, 100, "%", "Share of attacks it reacts to.", 100)
-	toggle(s, "FOV Check", cfg.fov, "enabled", "Ignore attackers outside your camera view.")
-	slider(s, "FOV", cfg.fov, "angle", 30, 360, " deg")
+	slider(s, "FOV", cfg.fov, "angle", 30, 360, " deg", "Only dodges attackers within this angle of where you face. 360: all.")
 	group(s, "Behaviour")
 	toggle(s, "Auto Equip Fists", cfg, "autoEquip", "Weave needs fists out.")
 	toggle(s, "Dodge Grabs", cfg, "grabs")
@@ -8308,6 +8398,7 @@ AS.buildUI = function(ctx)
 	keybind(s, function()
 		task.spawn(AS.bait)
 	end)
+	toggle(s, "Double Click Feint", cfg.feint, "double", "Clicking attack twice quickly cancels the swing.")
 
 	s = card("Movement", "Left", "Spin Punch", "Looks away mid-swing and snaps back for the hit.")
 	keybind(s, function()
@@ -8327,10 +8418,15 @@ AS.buildUI = function(ctx)
 	slider(s, "Size", bt, "espSize", 50, 200, "%", nil, 100)
 	slider(s, "Speed", bt, "espSpeed", 25, 300, "%", nil, 100)
 	colors(s, paint.esp, 100)
-	group(s, "Outline")
-	toggle(s, "Outline", bt, "outline")
-	color(s, "Outline Color", paint.outline, "color")
-	slider(s, "Outline Opacity", paint.outline, "alpha", 0, 100, "%", nil, 100)
+	group(s, "Readability")
+	toggle(s, "Motion Blur", bt, "espBlur", "Smears the marker along its movement.")
+	slider(s, "Blur Length", bt, "espBlurLen", 50, 250, "%", nil, 100)
+	toggle(s, "Edge Outline", bt, "espStroke", "Thin edge, so it does not blend with other drawings.")
+	color(s, "Edge Color", paint, "stroke")
+	group(s, "Body Highlight")
+	toggle(s, "Body Highlight", bt, "outline")
+	color(s, "Highlight Color", paint.outline, "color")
+	slider(s, "Highlight Opacity", paint.outline, "alpha", 0, 100, "%", nil, 100)
 
 	s = card("Visuals", "Left", "Backtrack Ghosts", "Where the backtracked hit will land.")
 	master(s, bt, "ghosts")
@@ -8364,6 +8460,19 @@ AS.buildUI = function(ctx)
 	group(s, "Style")
 	choice(s, "Particles", { "drops", "shards", "stars", "comets", "sparks", "confetti", "embers", "lightning", "shockwave", "mix" }, bt, "hitFx")
 	colors(s, paint.particles, 100)
+	slider(s, "Count", bt, "hitCount", 25, 300, "%", nil, 100)
+	slider(s, "Speed", bt, "hitSpeed", 25, 300, "%", "How fast they fly out.", 100)
+	slider(s, "Lifetime", bt, "hitLife", 25, 300, "%", nil, 100)
+	s:Button({
+		Name = "Preview",
+		Callback = function()
+			if not (bt.visualize and bt.hitParticles) then
+				AS.toast("Hit Particles are off")
+			else
+				AS.hitPreview()
+			end
+		end,
+	})
 
 	s = card("Visuals", "Right", "Attack Radius", "Ring showing your punch reach.")
 	master(s, cfg.radius, "enabled")
