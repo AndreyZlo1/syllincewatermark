@@ -187,7 +187,7 @@ local cfg = {
 		lockMargin = 0.05, -- M1 по noDodge-окну только если наш claim придёт раньше конца его кулдауна на столько (его пинг неизвестен)
 		rotate = "instant", -- разворот скриптового удара: "snap" = один раз выставить CFrame (игра может вернуть yaw), "instant" = ещё и удерживать (Move.face) до твоего движения
 		instantHold = 4, -- предохранитель instant: максимум секунд удержания без твоего ввода
-		approach = true, -- цель вне досягаемости: идём к ней ВО ВРЕМЯ замаха (ходьба 8 ст/с), claim уйдёт с уже сокращённой дистанции
+		approach = false, -- цель вне досягаемости: идём к ней ВО ВРЕМЯ замаха (ходьба 8 ст/с), claim уйдёт с уже сокращённой дистанции
 		face = { enabled = false, range = 9, hold = 0.5 }, -- опция: ассист-поворот к цели на время ТВОЕГО замаха (Move.face; yaw решает клиент); скриптовые удары не трогает
 		chase = {
 			enabled = true, -- ассист-подход к цели, ПОКА ты сам атакуешь (интент), а не сам по себе
@@ -1724,6 +1724,22 @@ end
 
 local lastErr = nil
 
+-- профайл кусков внутри функции: t0 = clock() при AS.prof.on (иначе nil), возвращает метку для следующего куска
+AS.profMark = function(name, t0)
+	if not t0 then
+		return nil
+	end
+	local P = AS.prof
+	local t1 = clock()
+	local d = t1 - t0
+	P.t[name] = (P.t[name] or 0) + d
+	P.n[name] = (P.n[name] or 0) + 1
+	if d > (P.mx[name] or 0) then
+		P.mx[name] = d
+	end
+	return t1
+end
+
 -- исключение в слушателе не должно пропадать молча: счётчик + ev=error (дедуп по тексту)
 -- name != nil: при AS.prof.on копим время/вызовы/максимум по имени (профайл рантайма; в выключенном виде — один table-индекс)
 local function guarded(fn, name)
@@ -3093,54 +3109,73 @@ local function pStar(x, y, alpha, size, f2, z, color)
 	pIcon("S45", 64, x, y, alpha * (1 - f2), size, z or 0, nil, color)
 end
 
+-- Видимы только объекты до n текущего или прошлого кадра, поэтому прячем диапазон (n, prev], а не весь пул
 local function hideUnused()
-	for i = vis.nLine + 1, #vis.lines do
-		local w = vis.lines[i]
+	local lines = vis.lines
+	for i = vis.nLine + 1, mmin(vis.prevLine or 0, #lines) do
+		local w = lines[i]
 		if w.vis then
 			w.o.Visible = false
 			w.vis = false
 		end
 	end
+	vis.prevLine = vis.nLine
 	for _, pool in vis.imgs do
-		for i = pool.n + 1, #pool.list do
-			local w = pool.list[i]
+		local list = pool.list
+		for i = pool.n + 1, mmin(pool.prev or #list, #list) do
+			local w = list[i]
 			if w.vis then
 				w.o.Visible = false
 				w.vis = false
 			end
 		end
+		pool.prev = pool.n
 	end
 end
 
 -- проекция в камерном пространстве: сегмент, пересёкший near-плоскость, обрезается, а не выбрасывается целиком
 local NEAR = 0.15
 local function seg3(a, b, col, th, alpha, z)
-	local cf = vis.cf
-	local ca, cb = cf:PointToObjectSpace(a), cf:PointToObjectSpace(b)
-	local za, zb = -ca.Z, -cb.Z
+	-- координаты камеры скалярными произведениями с её осями (то же, что CFrame:PointToObjectSpace, но без вызова и без Vector3)
+	local cx, cy, cz = vis.cx, vis.cy, vis.cz
+	local rx, ry, rz, ux, uy, uz, lx, ly, lz = vis.rx, vis.ry, vis.rz, vis.ux, vis.uy, vis.uz, vis.lx, vis.ly, vis.lz
+	local ax, ay, az = a.X - cx, a.Y - cy, a.Z - cz
+	local bx, by, bz = b.X - cx, b.Y - cy, b.Z - cz
+	local xa, ya, za = ax * rx + ay * ry + az * rz, ax * ux + ay * uy + az * uz, ax * lx + ay * ly + az * lz
+	local xb, yb, zb = bx * rx + by * ry + bz * rz, bx * ux + by * uy + bz * uz, bx * lx + by * ly + bz * lz
 	if za < NEAR and zb < NEAR then
 		return
 	end
 	if za < NEAR then
-		ca = ca:Lerp(cb, (NEAR - za) / (zb - za))
-		za = NEAR
+		local t = (NEAR - za) / (zb - za)
+		xa, ya, za = xa + (xb - xa) * t, ya + (yb - ya) * t, NEAR
 	elseif zb < NEAR then
-		cb = cb:Lerp(ca, (NEAR - zb) / (za - zb))
-		zb = NEAR
+		local t = (NEAR - zb) / (za - zb)
+		xb, yb, zb = xb + (xa - xb) * t, yb + (ya - yb) * t, NEAR
 	end
 	local f, hx, hy = vis.f, vis.vpx * 0.5, vis.vpy * 0.5
 	local depth = (za + zb) * 0.5
 	local k = clamp(16 / depth, 0.6, 1.5) -- ближе = толще
-	pLine(hx + ca.X / za * f, hy - ca.Y / za * f, hx + cb.X / zb * f, hy - cb.Y / zb * f, col, th * k, alpha, z)
+	pLine(hx + xa / za * f, hy - ya / za * f, hx + xb / zb * f, hy - yb / zb * f, col, th * k, alpha, z)
 end
 
 local function pt3(v)
-	local c = vis.cf:PointToObjectSpace(v)
-	local z = -c.Z
+	local dx, dy, dz = v.X - vis.cx, v.Y - vis.cy, v.Z - vis.cz
+	local z = dx * vis.lx + dy * vis.ly + dz * vis.lz
 	if z < NEAR then
 		return nil
 	end
-	return vis.vpx * 0.5 + c.X / z * vis.f, vis.vpy * 0.5 - c.Y / z * vis.f, z
+	return vis.vpx * 0.5 + (dx * vis.rx + dy * vis.ry + dz * vis.rz) / z * vis.f, vis.vpy * 0.5 - (dx * vis.ux + dy * vis.uy + dz * vis.uz) / z * vis.f, z
+end
+
+-- то же, что pt3, но от чисел: частицам не нужен Vector3 на каждую точку каждого кадра
+local function pt3n(x, y, z)
+	local dx, dy, dz = x - vis.cx, y - vis.cy, z - vis.cz
+	local d = dx * vis.lx + dy * vis.ly + dz * vis.lz
+	if d < NEAR then
+		return nil
+	end
+	return vis.vpx * 0.5 + (dx * vis.rx + dy * vis.ry + dz * vis.rz) / d * vis.f, vis.vpy * 0.5 - (dx * vis.ux + dy * vis.uy + dz * vis.uz) / d * vis.f, d
 end
 
 local function easeOut(x)
@@ -3590,7 +3625,7 @@ local ESP_Z = 12
 -- Motion Blur: путь point(u) за выдержку (u = 0 сейчас, 1 = конец выдержки) полосой, сужающейся и гаснущей к хвосту:
 -- широкий слабый ореол + узкая жила. Копии мягкого спрайта тут не годятся: при малой альфе звезда растворяется целиком.
 -- Выдержка в секундах TE.t: быстрее маркер (Speed) — длиннее след
-local BLUR_N, BLUR_T = 12, 0.6
+local BLUR_N, BLUR_T = 9, 0.6
 
 local function teStreak(point, a, col, width)
 	local prev = point(0)
@@ -3957,8 +3992,12 @@ local function crumbEmit(st, tc, x, y, z, ok, floorY, now)
 	end
 	local list = st.list
 	list[#list + 1] = {
-		p = V3(x, y, z),
-		v = V3(vx, vy, vz) * sp,
+		px = x,
+		py = y,
+		pz = z,
+		vx = vx * sp,
+		vy = vy * sp,
+		vz = vz * sp,
 		t0 = now,
 		life = CRUMB_LIFE * tc.life * (0.75 + math.random() * 0.5),
 		ok = ok,
@@ -3985,32 +4024,34 @@ local function crumbsDraw(st, tc, grad, now, dt)
 		else
 			i += 1
 			u = mmax(u, 0)
+			local vx, vy, vz = c.vx, c.vy, c.vz
 			if mode == "fall" then
 				local d = math.exp(-1.2 * dt)
-				c.v = V3(c.v.X * d, c.v.Y - 16 * dt, c.v.Z * d)
+				vx, vy, vz = vx * d, vy - 16 * dt, vz * d
 			elseif mode == "rise" then
-				c.v += V3(msin(now * 3 + c.ph), 0, mcos(now * 2.4 + c.ph)) * 1.5 * dt
+				vx, vz = vx + msin(now * 3 + c.ph) * 1.5 * dt, vz + mcos(now * 2.4 + c.ph) * 1.5 * dt
 			else
-				c.v *= math.exp(-1.8 * dt)
+				local d = math.exp(-1.8 * dt)
+				vx, vy, vz = vx * d, vy * d, vz * d
 			end
-			local np = c.p + c.v * dt
-			if mode == "fall" and np.Y < c.floor then
-				np = V3(np.X, c.floor, np.Z)
-				c.v = V3(c.v.X * 0.3, 0, c.v.Z * 0.3) -- лежит и тает
+			local nx, ny, nz = c.px + vx * dt, c.py + vy * dt, c.pz + vz * dt
+			if mode == "fall" and ny < c.floor then
+				ny, vx, vy, vz = c.floor, vx * 0.3, 0, vz * 0.3 -- лежит и тает
 			end
-			c.p = np
+			c.px, c.py, c.pz, c.vx, c.vy, c.vz = nx, ny, nz, vx, vy, vz
 			-- появление за первые 12% жизни и затухание к концу: частица не вспыхивает из ниоткуда
 			local al = (1 - u ^ 1.6) * mmin(1, u / 0.12 + 0.15) * (c.ok and 1 or 0.45)
 			local col = c.ok and AS.grad(grad, c.ci + now * 0.25) or AS.paint.miss
 			if shape == "sparks" then
-				local sp = c.v.Magnitude
+				local sp = msqrt(vx * vx + vy * vy + vz * vz)
 				if sp > 0.2 then
-					local tail = np - c.v / sp * mmin(sp * 0.07, 0.5)
+					local k = mmin(sp * 0.07, 0.5) / sp
+					local np, tail = V3(nx, ny, nz), V3(nx - vx * k, ny - vy * k, nz - vz * k)
 					seg3(tail, np, PAL.ink, 4.6 * tc.size, al * 0.7, 3)
 					seg3(tail, np, col, 2.8 * tc.size, al, 4)
 				end
 			else
-				local x, y, z = pt3(np)
+				local x, y, z = pt3n(nx, ny, nz)
 				if x then
 					local size = clamp(c.r * 3.6 * tc.size * vis.f / z, 4, 90) * (1 - 0.35 * u)
 					if shape == "drops" then
@@ -4665,7 +4706,12 @@ end
 -- свой замах — короткая вспышка расширением; звёздочка на краю в направлении взгляда (куда смотрит удар).
 -- Кольцо — честная 3D-ломаная по земле (а не спрайт-эллипс): каждая вершина ложится на поверхность своим лучом вниз, поэтому на
 -- склонах/ступенях оно повторяет рельеф и не "наклоняется" вместе с камерой или корпусом. Лучи — по 9 вершин за кадр.
-local RAD_N, RAD_PER_FRAME = 36, 9
+local RAD_N, RAD_PER_FRAME = 36, 5
+local RAD_C, RAD_S = {}, {}
+for i = 1, RAD_N do
+	local ang = (i - 1) / RAD_N * 6.2831853
+	RAD_C[i], RAD_S[i] = mcos(ang), msin(ang)
+end
 local RAD = { k = 0, y = nil, h = {}, cur = 0, params = RaycastParams.new(), filterAt = 0 }
 RAD.params.FilterType = Enum.RaycastFilterType.Exclude
 RAD.params.RespectCanCollide = true
@@ -4706,8 +4752,7 @@ local function radiusFrame(now, dt)
 	for _ = 1, RAD_PER_FRAME do
 		RAD.cur = RAD.cur % RAD_N + 1
 		local k = RAD.cur
-		local ang = (k - 1) / RAD_N * 6.2831853
-		local vh = Workspace:Raycast(V3(cx0 + mcos(ang) * R, RAD.y + 2.5, cz0 + msin(ang) * R), V3(0, -8, 0), RAD.params)
+		local vh = Workspace:Raycast(V3(cx0 + RAD_C[k] * R, RAD.y + 2.5, cz0 + RAD_S[k] * R), V3(0, -8, 0), RAD.params)
 		local target = vh and vh.Position.Y or RAD.y
 		hs[k] = hs[k] and hs[k] + (target - hs[k]) * 0.6 or target
 	end
@@ -4730,16 +4775,32 @@ local function radiusFrame(now, dt)
 	local Rf = R * (1 + 0.04 * f)
 	local la = mmin(1, a * 1.8)
 	local lift = 0.05
-	local prev
+	local vcx, vcy, vcz = vis.cx, vis.cy, vis.cz
+	local rx, ry, rz, ux, uy, uz, lx, ly, lz = vis.rx, vis.ry, vis.rz, vis.ux, vis.uy, vis.uz, vis.lx, vis.ly, vis.lz
+	local f, hx, hy = vis.f, vis.vpx * 0.5, vis.vpy * 0.5
+	local psx, psy, pdepth, pwx, pwy, pwz
 	for k = 0, RAD_N do
 		local i = k % RAD_N + 1
-		local ang = (i - 1) / RAD_N * 6.2831853
-		local v = V3(cx0 + mcos(ang) * Rf, (hs[i] or RAD.y) + lift, cz0 + msin(ang) * Rf)
-		if prev then
-			seg3(prev, v, PAL.ink, 3.2, la * 0.35, 0)
-			seg3(prev, v, AS.grad("radius", hue + mabs(1 - 2 * k / RAD_N)), 1.5, la, 1) -- симметрично вокруг кольца: на стыке нет скачка цвета
+		local wx, wy, wz = cx0 + RAD_C[i] * Rf, (hs[i] or RAD.y) + lift, cz0 + RAD_S[i] * Rf
+		local dx, dy, dz = wx - vcx, wy - vcy, wz - vcz
+		local depth = dx * lx + dy * ly + dz * lz
+		local sx, sy
+		if depth >= NEAR then
+			sx, sy = hx + (dx * rx + dy * ry + dz * rz) / depth * f, hy - (dx * ux + dy * uy + dz * uz) / depth * f
 		end
-		prev = v
+		if pwx then
+			local col = AS.grad("radius", hue + mabs(1 - 2 * k / RAD_N)) -- симметрично вокруг кольца: на стыке нет скачка цвета
+			if sx and psx then
+				local kk = clamp(32 / (depth + pdepth), 0.6, 1.5) -- ближе = толще, как в seg3
+				pLine(psx, psy, sx, sy, PAL.ink, 3.2 * kk, la * 0.35, 0)
+				pLine(psx, psy, sx, sy, col, 1.5 * kk, la, 1)
+			elseif sx or psx then
+				local a, b = V3(pwx, pwy, pwz), V3(wx, wy, wz) -- один конец за камерой: общий путь с отсечением по near-плоскости
+				seg3(a, b, PAL.ink, 3.2, la * 0.35, 0)
+				seg3(a, b, col, 1.5, la, 1)
+			end
+		end
+		psx, psy, pdepth, pwx, pwy, pwz = sx, sy, depth, wx, wy, wz
 	end
 	local look = root.CFrame.LookVector
 	local lm = msqrt(look.X * look.X + look.Z * look.Z)
@@ -4795,6 +4856,11 @@ local function visFrame(dt)
 	if cam and cfg.backtrack.visualize then
 		local vp = cam.ViewportSize
 		vis.cf, vis.vpx, vis.vpy = cam.CFrame, vp.X, vp.Y
+		local cp, cr, cu, cl = vis.cf.Position, vis.cf.RightVector, vis.cf.UpVector, vis.cf.LookVector
+		vis.cx, vis.cy, vis.cz = cp.X, cp.Y, cp.Z
+		vis.rx, vis.ry, vis.rz = cr.X, cr.Y, cr.Z
+		vis.ux, vis.uy, vis.uz = cu.X, cu.Y, cu.Z
+		vis.lx, vis.ly, vis.lz = cl.X, cl.Y, cl.Z
 		vis.f = vp.Y * 0.5 / math.tan(mrad(cam.FieldOfView) * 0.5)
 		dt = mmin(dt, 0.1)
 		local now = clock()
@@ -4806,9 +4872,11 @@ local function visFrame(dt)
 				table.remove(vis.fx, i)
 			end
 		end
+		local pm, t = AS.profMark, AS.prof.on and clock()
 		vis.mul = AS.paint.particles.alpha
 		sparksDraw(now, dt)
 		vis.mul = 1
+		t = pm("v.hitFx", t)
 		if GH.iconStyle ~= cfg.backtrack.iconStyle then
 			icnClear() -- смена стиля иконок: старые плитки/спрайты другого типа пересоздадутся сами
 			GH.iconStyle = cfg.backtrack.iconStyle
@@ -4816,17 +4884,23 @@ local function visFrame(dt)
 		if myId then
 			teUpdate(now, dt)
 			vis.mul = AS.paint.ghost.alpha
+			t = pm("v.teUpdate", t)
 			ghostsFrame(now, dt)
+			t = pm("v.ghosts", t)
 			vis.mul = AS.paint.trail.alpha
 			targetCrumbs(now, dt)
 			vis.mul = AS.paint.selfTrail.alpha
 			selfCrumbs(now, dt)
+			t = pm("v.crumbs", t)
 			vis.mul = AS.paint.esp.alpha
 			teDraw(clamp(1 - (now - AS.targetAt) / 0.35, 0, 1))
+			t = pm("v.esp", t)
 			vis.mul = AS.paint.icons.alpha
 			icnFrame(now, dt)
+			t = pm("v.icons", t)
 			vis.mul = 1
 			radiusFrame(now, dt)
+			t = pm("v.radius", t)
 		end
 		toastFrame(now)
 		-- ViewportFrame рисуется на каждый кадр, пока виден (камера двигается — перерисовка всего): без содержимого прячем целиком
@@ -4848,7 +4922,20 @@ local function visFrame(dt)
 			ghostsDrop()
 		end
 	end
+	local t2 = AS.prof.on and clock()
 	hideUnused()
+	AS.profMark("v.hide", t2)
+	if AS.prof.on then
+		local nl, ni = vis.nLine, 0
+		for _, pool in vis.imgs do
+			ni += pool.n
+		end
+		AS.prof.t["v.drawn"] = (AS.prof.t["v.drawn"] or 0) + nl + ni -- сумма нарисованных объектов за кадры: делить на visFrame calls
+		AS.prof.n["v.drawn"] = (AS.prof.n["v.drawn"] or 0) + 1
+		if nl + ni > (AS.prof.mx["v.drawn"] or 0) then
+			AS.prof.mx["v.drawn"] = nl + ni
+		end
+	end
 end
 
 -- Instance-операции над CoreGui допустимы только в потоке RenderStepped (из потока выгрузки: 'lacking capability Plugin'),
