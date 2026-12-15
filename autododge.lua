@@ -97,6 +97,7 @@ local cfg = {
 	model = "New", -- веса логистической модели: "New" | "Old" (см. MODEL)
 	chance = 1, -- доля замахов по нам, на которые реагируем (weave и уход)
 	fov = { angle = 360 }, -- уворот только от атакующих в этом секторе перед персонажем; 360 = от всех
+	toast = true, -- короткие сообщения по центру экрана («Feint: too late», смена режима)
 	panel = true, -- панель статистики (видна, пока идёт фарм)
 	dryRun = false, -- считать и логировать, weave не слать (ворота canAct/кулдаун тоже не режут)
 
@@ -214,7 +215,7 @@ local cfg = {
 		killHp = 22, -- HP, с которых slam убивает: после обновления захваты бьют 22-27
 		comboHp = 36, -- до стольких HP берём ради связки «граб + тяжёлый по лежачему», если украсть килл некому
 		thiefRange = 16, -- столько стадов вокруг жертвы должно быть пусто для связки
-		downFor = 1.42, -- после слэма сервер начинает принимать урон по лежачему с ~1.35с (замер по 4275 слэмам, Grab.Down = 1.4)
+		downFor = 1.42, -- запасное значение, пока нет пакета GrabBegan: до обновления 1631 лежачего бить можно было с ~1.35с после слэма (Grab.Down = 1.4); теперь см. AS.grabDown
 		dive = false, -- дайв с разбега по убегающему: по логам дошло до захвата 3 из 33 (из стойки — 54 из 54)
 		diveCut = 1.6, -- потолок, на сколько стадов укорачиваем клиентский хитбокс дайва (сервер видит нас позади на rtt/2)
 		forge = true, -- если родной хитбокс граба никого не поймал, слать свой GrabClaim с откатом/прогнозом
@@ -285,6 +286,11 @@ local cfg = {
 		ignore = 30,
 		doors = true, -- открывать двери (Packets.DoorUse), когда путь не находится или застряли у двери
 	},
+	-- Breadcrumbs: частицы или лента там, где субъект только что был. target — текущая цель (TargetESP), self — ты
+	crumbs = {
+		target = { enabled = false, style = "particles", at = "head", range = 12, shape = "stars", motion = "scatter", size = 1, count = 150, density = 1, life = 1, speed = 1 },
+		self = { enabled = false, style = "particles", at = "feet", range = 12, shape = "stars", motion = "scatter", size = 1, count = 150, density = 1, life = 1, speed = 1 },
+	},
 	backtrack = {
 		enabled = true,
 		dropNative = true, -- глотать родной claim, пока ждёт форжженый (скриптовый удар)
@@ -293,6 +299,8 @@ local cfg = {
 		lead = "auto", -- у бегущего: false = сначала прошлая позиция, true = сначала прогнозная, "auto" = по ситуации и попаданиям (AS.leadFor)
 		leadSpeed = 8,
 		slack = 0.35, -- предпочитаем точку с запасом до края досягаемости (стад): на самом краю удар срывается от джиттера
+		reachBoost = 3, -- на сколько стадов дальше Reach можно бить: origin claim'а сдвигается к цели (сервер допускает Config.Hitbox.OriginTolerance = 6; в логе 1631 принят сдвиг 3.8: 4 из 6 дошли)
+		searchStep = 0.03, -- шаг перебора истории цели, с (меньше = точнее и дороже)
 		margin = 0.05, -- запас под MaxRewind (задержка кадра/флаша не должна вытолкнуть нас за кламп)
 		visualize = true,
 		visTime = 0.85,
@@ -1415,9 +1423,11 @@ local function spawnSwing(ent, model, p, spec)
 		w, speed, nWin = spec.w, 1, #spec.w // 2
 		wider, longer, lungeLen = spec.sweepR - CC.Radius, spec.segLen - CC.Reach - 1, spec.lunge
 	else
-		local kindName = p.kind == 2 and "Heavy" or "M1"
+		-- kind 3 = Brutality (добивание: M1 рядом с врагом <= 25% HP у стилей Muay Thai/Egoist Fighter); окна свои, у остальных стилей
+		-- игра берёт Heavy. Дальше по коду это тяжёлый удар
+		local kindName = p.kind == 3 and "Brutality" or (p.kind == 2 and "Heavy" or "M1")
 		style = am.style
-		local set = style.windows[kindName]
+		local set = style.windows[kindName] or style.windows.Heavy
 		w = set[p.index] or set[#set]
 		speed = mmax(style.stats.Speed, 0.2)
 		nWin = #w // 2
@@ -1436,7 +1446,7 @@ local function spawnSwing(ent, model, p, spec)
 		id = swingSeq,
 		gapPrev = gapPrev,
 		ent = ent,
-		kind = p.kind,
+		kind = (p.kind == 3 and not spec) and 2 or p.kind,
 		index = p.index,
 		grab = spec ~= nil,
 		style = style.id,
@@ -1998,6 +2008,25 @@ end
 -- ---- грабы: tell = GrabTried{id, kind}; claim = GrabClaim -> GrabBegan{attacker, victim} / GrabMissed
 local GR = CC.Grab
 
+-- Жертва после броска не бьётся ровно столько, сколько держит её GrabController: letsGo + Grabs.down, где
+-- down = max(Grab.Down, over - letsGo + Grab.Punish). До обновления это было Grab.Down = 1.4 у всех приёмов, теперь 1.4-2.7 с по приёму.
+-- Считаем так же, как игра, по пакету GrabBegan (hit/release/ends в мс, roll). Plunge (падение с края) не учтён
+AS.Grabs = require(need(Shared, "Grabs"))
+AS.grabDown = function(p)
+	local spec = GR.List[p.grab]
+	if not spec or not AS.Grabs.down then
+		return GR.Down
+	end
+	local G = AS.Grabs
+	local hit = p.hit / 1000
+	local release = mmax(p.release / 1000, hit)
+	local ends = mmax(p.ends / 1000, release)
+	local stop = spec.Stop or 0
+	local letsGo = G.when(spec.Pace, release) + stop + ((spec.Roll and p.roll == 1) and spec.Roll.Time or 0)
+	local over = G.when(spec.Pace, ends) + stop
+	return G.down(GR, letsGo, over), letsGo, G.when(spec.Pace, hit)
+end
+
 local function grabSpec(kind)
 	local d = GR.Dive
 	local k = GR.Kick -- удар ногой с разбега (GrabTried kind 3, появился в обновлении): дальше и позже обычного захвата
@@ -2066,6 +2095,10 @@ local function onGrabBegan(p)
 	if p.victim == myId then
 		stats.grabbed += 1
 	end
+	if p.attacker == myId then
+		local dn, lg, ln = AS.grabDown(p)
+		AS.grabInfo = { victim = p.victim, at = now, grab = p.grab, down = dn, letsGo = lg, lands = ln }
+	end
 	emit(1, "grab", {
 		k = "began",
 		att = p.attacker,
@@ -2084,10 +2117,18 @@ end
 
 local function onGrabSlam(p)
 	AS.slamAt[p.victim] = clock()
+	local info = AS.grabInfo
 	if p.attacker == myId then
-		AS.oki = { ent = p.victim, at = clock() } -- наш граб попал: дальше добивание по лежачему (AS.okiStep)
+		info = info and info.victim == p.victim and clock() - info.at < 6 and info or nil
+		-- наш граб попал: дальше добивание по лежачему (AS.okiStep). down = сколько его не бьют после слэма (по данным пакета GrabBegan)
+		-- GrabSlam приходит в момент удара о землю (lands), жертву отпускают через letsGo + down от начала приёма. Проверено по
+		-- логу 1631: первый принятый удар по лежачему через 1.9-3.8с после slam (минимум 1.92 при расчёте 1.8-2.0)
+		local window = info and info.lands and info.letsGo and info.letsGo + info.down - info.lands
+		AS.oki = { ent = p.victim, at = clock(), down = window or cfg.grab.downFor, info = info }
 	end
-	emit(1, "grab", { k = "slam", att = p.attacker, victim = p.victim, mine = p.victim == myId, dmg = p.damage, fl = p.flags })
+	emit(1, "grab", { k = "slam", att = p.attacker, victim = p.victim, mine = p.victim == myId, dmg = p.damage, fl = p.flags,
+		move = info and info.grab, down = info and r3(info.down), letsGo = info and r3(info.letsGo), lands = info and r3(info.lands),
+		since = info and r3(clock() - info.at) })
 end
 
 -- сырые сэмплы трека в [t0, t1] (время относительно ref), без ресемплинга: [dt, x, y, z, lx, lz, age]
@@ -2904,6 +2945,8 @@ AS.paint = {
 	future = Color3.fromRGB(60, 255, 120), -- призрак «где цель будет на сервере»
 	miss = PAL.steel, -- призраки и тропа, до которых не достать
 	outline = { color = PAL.mint, alpha = 0.65 },
+	trail = { a = PAL.mint, b = Color3.fromRGB(225, 160, 255), alpha = 1 },
+	selfTrail = { a = Color3.fromRGB(255, 190, 110), b = Color3.fromRGB(255, 110, 190), alpha = 1 },
 	stroke = PAL.ink, -- контур маркера TargetESP
 }
 
@@ -3608,7 +3651,7 @@ local function teStars(x, feet, z, hgt, a, flash)
 					local t = TE.t - exposure * u
 					local th = t * sp + i * 1.2566
 					return V3(x + mcos(th) * R, feet + hgt * (0.5 + 0.4 * msin(t * 0.9 + i * 1.7)), z + msin(th) * R)
-				end, a, AS.grad("esp", TE.t * 0.3 + i * 0.4), clamp(0.8 * vis.f / pz, 9, 40) * 0.3)
+				end, a, AS.grad("esp", TE.t * 0.3 + i * 0.4), clamp(0.8 * vis.f / pz, 9, 40) * cfg.backtrack.espSize * 0.3)
 			end
 		end
 		for e = 1, blur and 1 or 3 do
@@ -3617,7 +3660,7 @@ local function teStars(x, feet, z, hgt, a, flash)
 			if px then
 				local k = ECHO[e]
 				local tw = 0.6 + 0.4 * msin(TE.t * 4.5 + i * 1.9)
-				local sz = clamp(0.8 * vis.f / pz, 9, 40) * k * (0.75 + 0.35 * tw) * (1 + 0.25 * flash)
+				local sz = clamp(0.8 * vis.f / pz, 9, 40) * cfg.backtrack.espSize * k * (0.75 + 0.35 * tw) * (1 + 0.25 * flash)
 				local f2 = 0.5 + 0.5 * msin(TE.t * 3 + i) -- перелив между лучами 0° и 45° (и между двумя оттенками)
 				pStar(px, py, a * k * tw, sz, f2, ESP_Z, AS.grad("esp", TE.t * 0.3 + i * 0.4))
 				if edge and e == 1 then
@@ -3665,7 +3708,7 @@ local function teOrbit(x, feet, z, hgt, a, flash)
 			if pz then
 				teStreak(function(u)
 					return orbit(th - exposure * 1.25 * u)
-				end, a * (zc and pz > zc and 0.6 or 1), AS.grad("esp", TE.t * 0.3 + i * 0.33), clamp(0.8 * vis.f / pz, 9, 40) * 0.3)
+				end, a * (zc and pz > zc and 0.6 or 1), AS.grad("esp", TE.t * 0.3 + i * 0.33), clamp(0.8 * vis.f / pz, 9, 40) * cfg.backtrack.espSize * 0.3)
 			end
 		end
 		for e = 1, blur and 1 or 3 do
@@ -3675,7 +3718,7 @@ local function teOrbit(x, feet, z, hgt, a, flash)
 				local k = ECHO[e]
 				local tw = 0.7 + 0.3 * msin(TE.t * 4.5 + i * 1.9)
 				local back = zc and pz > zc and 0.6 or 1
-				local sz = clamp(0.8 * vis.f / pz, 9, 40) * k * (0.8 + 0.3 * tw) * (1 + 0.25 * flash)
+				local sz = clamp(0.8 * vis.f / pz, 9, 40) * cfg.backtrack.espSize * k * (0.8 + 0.3 * tw) * (1 + 0.25 * flash)
 				local f2 = 0.5 + 0.5 * msin(TE.t * 3 + i)
 				pStar(px, py, a * k * tw * back, sz, f2, ESP_Z, AS.grad("esp", TE.t * 0.3 + i * 0.33))
 				if edge and e == 1 then
@@ -3744,7 +3787,7 @@ local function teUpdate(now, dt)
 	TE.t += dt * cfg.backtrack.espSpeed
 	AS.espEnt = TE.ent -- для клавиши whitelist
 	if targetHL then
-		local m = cfg.backtrack.outline and TE.ent and meta[TE.ent].model or nil
+		local m = cfg.backtrack.esp and cfg.backtrack.outline and TE.ent and meta[TE.ent].model or nil
 		if targetHL.Adornee ~= m then
 			targetHL.Adornee = m
 		end
@@ -3756,7 +3799,8 @@ end
 local function reachOk(ox, oy, oz, px, py, pz, headY, maxPitch)
 	local dx, dy, dz = px - ox, py + headY - oy, pz - oz
 	local hd = msqrt(dx * dx + dz * dz)
-	if hd <= 0.05 or dx * dx + dy * dy + dz * dz > CC.Reach * CC.Reach then
+	local reach = CC.Reach + (cfg.backtrack.enabled and cfg.backtrack.reachBoost or 0)
+	if hd <= 0.05 or dx * dx + dy * dy + dz * dz > reach * reach then
 		return false
 	end
 	return mabs(matan2(dy, hd)) <= maxPitch
@@ -3829,23 +3873,39 @@ end
 local TRAIL_PTS, TRAIL_SUB = 7, 3
 local trailP, trailOk = table.create(TRAIL_PTS + 2), table.create(TRAIL_PTS + 2)
 
-local function drawTrail(ent, now, maxAge, ox, oy, oz, headY, maxPitch, a)
-	-- лента начинается от ВЕРХА головы живой модели (TE.x/y/z — её реальный корень) и уходит по истории треков
-	local topY = cfg.bodyHigh + 0.2
+-- состояние двух следов: у каждого свои частицы, последняя точка выпуска и плавное появление (ramp)
+AS.crumbs = {
+	target = { list = {}, last = nil, ent = nil, ramp = 0 },
+	self = { list = {}, last = nil, ent = nil, ramp = 0 },
+}
+
+-- смещение якоря от корня: голова (верх) или ноги
+local function trailOff(tc)
+	return tc.at == "feet" and -cfg.bodyLow + 0.1 or cfg.bodyHigh + 0.2
+end
+
+-- лента: Catmull-Rom по истории субъекта. ox == nil — свой след (без деления на «достанем / не достанем»).
+-- k (0..1) — как много ленты уже показано: при смене цели она вырастает от живой точки, а не появляется целиком
+local function drawTrail(ent, now, tc, grad, lx, ly, lz, ox, oy, oz, headY, maxPitch, a, k)
+	local topY = trailOff(tc)
+	local span = AS.histSpan() * tc.life * k
 	local n = 0
 	for j = 0, TRAIL_PTS - 1 do
 		local qx, qy, qz
 		if j == 0 then
-			qx, qy, qz = TE.x, TE.y, TE.z
+			qx, qy, qz = lx, ly, lz
 		else
-			qx, qy, qz = sampleAt(ent, now - maxAge * j / (TRAIL_PTS - 1))
+			qx, qy, qz = sampleAt(ent, now - span * j / (TRAIL_PTS - 1))
+		end
+		if not qx then
+			return
 		end
 		n += 1
 		trailP[n] = V3(qx, qy + topY, qz)
-		trailOk[n] = reachOk(ox, oy, oz, qx, qy, qz, headY, maxPitch)
+		trailOk[n] = ox == nil or reachOk(ox, oy, oz, qx, qy, qz, headY, maxPitch)
 	end
 	if (trailP[1] - trailP[n]).Magnitude < 0.3 then
-		return -- цель стоит: тропы нет
+		return -- стоит: следа нет
 	end
 	local prev = trailP[1]
 	local total = (n - 1) * TRAIL_SUB
@@ -3858,12 +3918,13 @@ local function drawTrail(ent, now, maxAge, ox, oy, oz, headY, maxPitch, a)
 			local u = ((i - 1) * TRAIL_SUB + s) / total -- 0 = живая позиция, 1 = самое старое
 			local ok = trailOk[i] or trailOk[i + 1]
 			local fade = 1 - 0.85 * u
+			local w = tc.size * 1.5
 			if ok then
 				-- волна цвета бежит вдоль ленты (голова ярче и белее)
-				seg3(prev, cur, PAL.ink, 4.2 * fade + 1, a * 0.7 * fade, 1)
-				seg3(prev, cur, AS.grad("ghost", TE.t * 0.4 - u * 1.3):Lerp(PAL.hot, (1 - u) ^ 3 * 0.5), 2.6 * fade + 0.4, a * fade, 2)
+				seg3(prev, cur, PAL.ink, (4.2 * fade + 1) * w, a * 0.7 * fade, 1)
+				seg3(prev, cur, AS.grad(grad, TE.t * 0.4 - u * 1.3):Lerp(PAL.hot, (1 - u) ^ 3 * 0.5), (2.6 * fade + 0.4) * w, a * fade, 2)
 			else
-				seg3(prev, cur, AS.paint.miss, 1.2 * fade + 0.3, a * 0.45 * fade, 2)
+				seg3(prev, cur, AS.paint.miss, (1.2 * fade + 0.3) * w, a * 0.45 * fade, 2)
 			end
 			prev = cur
 		end
@@ -3871,8 +3932,184 @@ local function drawTrail(ent, now, maxAge, ox, oy, oz, headY, maxPitch, a)
 	for i = 2, n do
 		local hx, hy, z = pt3(trailP[i])
 		if hx then
-			pStar(hx, hy, a * (trailOk[i] and 0.9 or 0.35) * (1 - 0.6 * (i - 1) / n), clamp(0.28 * vis.f / z, 6, 16), 0.5 + 0.5 * msin(TE.t * 3 + i * 1.3), nil, AS.grad("ghost", TE.t * 0.3 + i * 0.3))
+			pStar(hx, hy, a * (trailOk[i] and 0.9 or 0.35) * (1 - 0.6 * (i - 1) / n), clamp(0.28 * vis.f / z * tc.size, 5, 40), 0.5 + 0.5 * msin(TE.t * 3 + i * 1.3), nil, AS.grad(grad, TE.t * 0.3 + i * 0.3))
 		end
+	end
+end
+
+local CRUMB_LIFE = 0.9
+
+local function crumbEmit(st, tc, x, y, z, ok, floorY, now)
+	local mode, sp = tc.motion, tc.speed
+	local th = math.random() * 6.2831853
+	local dx, dz = mcos(th), msin(th)
+	local vx, vy, vz
+	if mode == "rise" then
+		local h = 0.3 + math.random() * 1.0
+		vx, vy, vz = dx * h, 1.2 + math.random() * 2, dz * h
+	elseif mode == "scatter" then
+		local ph = math.acos(2 * math.random() - 1)
+		local v = 2 + math.random() * 4
+		vx, vy, vz = msin(ph) * dx * v, mabs(mcos(ph)) * v * 0.8 + 0.4, msin(ph) * dz * v
+	else -- fall: разлетаются в стороны и падают
+		local h = 0.8 + math.random() * 1.8
+		vx, vy, vz = dx * h, 0.8 + math.random() * 2.2, dz * h
+	end
+	local list = st.list
+	list[#list + 1] = {
+		p = V3(x, y, z),
+		v = V3(vx, vy, vz) * sp,
+		t0 = now,
+		life = CRUMB_LIFE * tc.life * (0.75 + math.random() * 0.5),
+		ok = ok,
+		floor = floorY,
+		ci = math.random(),
+		r = (0.08 + math.random() * 0.12),
+		ph = math.random() * 6.28,
+	}
+	while #list > tc.count do
+		table.remove(list, 1)
+	end
+end
+
+-- движение и отрисовка уже существующих частиц: без субъекта они просто догорают, а не пропадают
+local function crumbsDraw(st, tc, grad, now, dt)
+	local list = st.list
+	local shape, mode = tc.shape, tc.motion
+	local i = 1
+	while i <= #list do
+		local c = list[i]
+		local u = (now - c.t0) / c.life
+		if u >= 1 then
+			table.remove(list, i)
+		else
+			i += 1
+			u = mmax(u, 0)
+			if mode == "fall" then
+				local d = math.exp(-1.2 * dt)
+				c.v = V3(c.v.X * d, c.v.Y - 16 * dt, c.v.Z * d)
+			elseif mode == "rise" then
+				c.v += V3(msin(now * 3 + c.ph), 0, mcos(now * 2.4 + c.ph)) * 1.5 * dt
+			else
+				c.v *= math.exp(-1.8 * dt)
+			end
+			local np = c.p + c.v * dt
+			if mode == "fall" and np.Y < c.floor then
+				np = V3(np.X, c.floor, np.Z)
+				c.v = V3(c.v.X * 0.3, 0, c.v.Z * 0.3) -- лежит и тает
+			end
+			c.p = np
+			-- появление за первые 12% жизни и затухание к концу: частица не вспыхивает из ниоткуда
+			local al = (1 - u ^ 1.6) * mmin(1, u / 0.12 + 0.15) * (c.ok and 1 or 0.45)
+			local col = c.ok and AS.grad(grad, c.ci + now * 0.25) or AS.paint.miss
+			if shape == "sparks" then
+				local sp = c.v.Magnitude
+				if sp > 0.2 then
+					local tail = np - c.v / sp * mmin(sp * 0.07, 0.5)
+					seg3(tail, np, PAL.ink, 4.6 * tc.size, al * 0.7, 3)
+					seg3(tail, np, col, 2.8 * tc.size, al, 4)
+				end
+			else
+				local x, y, z = pt3(np)
+				if x then
+					local size = clamp(c.r * 3.6 * tc.size * vis.f / z, 4, 90) * (1 - 0.35 * u)
+					if shape == "drops" then
+						pIcon("Drop", 64, x, y, al, size, 4, nil, col)
+					else
+						pStar(x, y, al, size * 1.4, 0.5 + 0.5 * msin(now * 8 + c.ph), 4, col)
+					end
+				end
+			end
+		end
+	end
+end
+
+-- один кадр следа. valid — есть за кем рисовать (lx/ly/lz — его корень); ox == nil — свой след
+local function runCrumbs(st, tc, grad, now, dt, valid, ent, lx, ly, lz, ox, oy, oz, headY, maxPitch)
+	if not tc.enabled then
+		if #st.list > 0 then
+			table.clear(st.list)
+		end
+		st.last, st.ramp = nil, 0
+		return
+	end
+	st.ramp = clamp(st.ramp + (valid and dt / 0.6 or -dt / 0.3), 0, 1)
+	if tc.style ~= "particles" then
+		if #st.list > 0 then
+			table.clear(st.list)
+		end
+		st.last = nil
+		if valid and st.ramp > 0.01 then
+			local k = easeOut(st.ramp)
+			drawTrail(ent, now, tc, grad, lx, ly + 0, lz, ox, oy, oz, headY, maxPitch, k, k)
+		end
+		return
+	end
+	if valid then
+		-- частицы рождаются только за ходом субъекта; при смене цели старые не стираем, они догорают, а новые пойдут с места, где она стоит
+		if st.ent ~= ent then
+			st.ent, st.last = ent, nil
+		end
+		local live = V3(lx, ly + trailOff(tc), lz)
+		if not st.last or (live - st.last).Magnitude > 6 then
+			st.last = live
+		end
+		local spacing = 0.32 / mmax(tc.density, 0.1)
+		local gap = live - st.last
+		local dist = gap.Magnitude
+		if dist >= spacing then
+			local steps = mmin(mfloor(dist / spacing), 6)
+			local ok = ox == nil or reachOk(ox, oy, oz, lx, ly, lz, headY, maxPitch)
+			for q = 1, steps do
+				local p = st.last + gap * (q * spacing / dist)
+				crumbEmit(st, tc, p.X, p.Y, p.Z, ok, ly - cfg.bodyLow + 0.15, now)
+			end
+			st.last += gap * (steps * spacing / dist)
+		end
+	end
+	crumbsDraw(st, tc, grad, now, dt)
+end
+
+local function targetCrumbs(now, dt)
+	local tc, st = cfg.crumbs.target, AS.crumbs.target
+	local l = Repl.getLocal()
+	local ent = TE.ent
+	local valid = false
+	local ox, oy, oz
+	if tc.enabled and l and ent and TE.a > 0.01 and l.root.Parent then
+		local x, _, z = sampleAt(ent, now)
+		local mp = l.root.Position
+		if x and (x - mp.X) ^ 2 + (z - mp.Z) ^ 2 <= tc.range ^ 2 then
+			valid = true
+			ox, oy, oz = mp.X, mp.Y + SHOULDER, mp.Z
+		end
+	end
+	runCrumbs(st, tc, "trail", now, dt, valid, ent, TE.x, TE.y, TE.z, ox, oy, oz, cfg.bodyHigh - 0.15, mrad(CC.Pitch))
+end
+
+local function selfCrumbs(now, dt)
+	local tc, st = cfg.crumbs.self, AS.crumbs.self
+	local l = Repl.getLocal()
+	local valid = tc.enabled and l ~= nil and l.root.Parent ~= nil
+	local p = valid and l.root.Position or V3()
+	runCrumbs(st, tc, "selfTrail", now, dt, valid, myId, p.X, p.Y, p.Z, nil, nil, nil, 0, 0)
+end
+
+-- Preview: частицы по короткой дорожке перед персонажем. Без Repl.getLocal: вызов игровой функции из потока UI урезает его права
+AS.trailPreview = function(who)
+	local char = game:GetService("Players").LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then
+		return
+	end
+	local tc, st = cfg.crumbs[who], AS.crumbs[who]
+	local now = clock()
+	local look, right = root.CFrame.LookVector, root.CFrame.RightVector
+	local base = root.Position + look * 5
+	local n = mmin(tc.count, 60)
+	for k = 1, n do
+		local p = base + right * ((k / n - 0.5) * 6) + V3(0, trailOff(tc), 0)
+		crumbEmit(st, tc, p.X, p.Y, p.Z, true, root.Position.Y - cfg.bodyLow + 0.15, now)
 	end
 end
 
@@ -3881,7 +4118,7 @@ local function ghostsFrame(now, dt)
 	local style = cfg.backtrack.style -- "ghost" | "box" | "both"
 	local useGhost, useBox = style ~= "box", style ~= "ghost"
 	GH.shown = false
-	local m = ent and TE.a > 0.4 and cfg.backtrack.ghosts and meta[ent].model
+	local m = ent and TE.a > 0.4 and cfg.backtrack.ghosts and cfg.backtrack.enabled and meta[ent].model
 	if not (m and m.Parent) or not useGhost then
 		-- нет цели / стиль без чамсов: призраки таят и через 1.5с снимаются (повторный выбор той же цели не клонирует заново)
 		if #GH.slots > 0 then
@@ -3903,7 +4140,7 @@ local function ghostsFrame(now, dt)
 				end
 			end
 		end
-		if not (ent and TE.a > 0.4 and cfg.backtrack.ghosts) then
+		if not (ent and TE.a > 0.4 and cfg.backtrack.ghosts and cfg.backtrack.enabled) then
 			return
 		end
 	end
@@ -4121,7 +4358,6 @@ local function ghostsFrame(now, dt)
 		end
 	end
 
-	drawTrail(ent, now, maxAge, ox, oy, oz, headY, maxPitch, a)
 end
 
 -- ------------------------------------------------------------ 3D-иконки состояний врага (того, на кого ты смотришь)
@@ -4540,6 +4776,9 @@ local function toastFrame(now)
 end
 
 AS.toast = function(msg)
+	if not cfg.toast then
+		return
+	end
 	TOAST.text, TOAST.t0 = msg, clock()
 end
 
@@ -4578,6 +4817,10 @@ local function visFrame(dt)
 			teUpdate(now, dt)
 			vis.mul = AS.paint.ghost.alpha
 			ghostsFrame(now, dt)
+			vis.mul = AS.paint.trail.alpha
+			targetCrumbs(now, dt)
+			vis.mul = AS.paint.selfTrail.alpha
+			selfCrumbs(now, dt)
 			vis.mul = AS.paint.esp.alpha
 			teDraw(clamp(1 - (now - AS.targetAt) / 0.35, 0, 1))
 			vis.mul = AS.paint.icons.alpha
@@ -4597,8 +4840,13 @@ local function visFrame(dt)
 				ghostCam.FieldOfView = cam.FieldOfView
 			end
 		end
-	elseif #GH.slots > 0 then
-		ghostsDrop()
+	else
+		if targetHL and targetHL.Adornee then
+			targetHL.Adornee = nil -- Drawings выключены: подсветка тела (Instance, не Drawing) сама не гаснет
+		end
+		if #GH.slots > 0 then
+			ghostsDrop()
+		end
 	end
 	hideUnused()
 end
@@ -4769,6 +5017,28 @@ AS.leadStep = function(now)
 	end
 end
 
+-- Дальше Reach бьём, сдвигая origin claim'а к цели: сервер сверяет origin с ожидаемым плечом с допуском OriginTolerance (6 стад).
+-- Сдвиг берём минимальный (+0.2 стада запаса до края), pitch проверяем уже от нового origin. nil — не дотянуться
+AS.shiftOrigin = function(ox, oy, oz, point)
+	local dx, dy, dz = point.X - ox, point.Y - oy, point.Z - oz
+	local d = msqrt(dx * dx + dy * dy + dz * dz)
+	if d <= CC.Reach then
+		return ox, oy, oz
+	end
+	local boost = cfg.backtrack.reachBoost
+	local need = d - CC.Reach + 0.2
+	if need > boost then
+		return nil
+	end
+	local k = need / d
+	local nx, ny, nz = ox + dx * k, oy + dy * k, oz + dz * k
+	local hd = msqrt((point.X - nx) ^ 2 + (point.Z - nz) ^ 2)
+	if hd < 0.05 or mabs(matan2(point.Y - ny, hd)) > mrad(CC.Pitch) then
+		return nil
+	end
+	return nx, ny, nz
+end
+
 local function findBacktrack(ent, now, ox, oy, oz)
 	local tr = tracks[ent]
 	if not (tr and tr.src == "snap" and tr.n > 0) then
@@ -4789,13 +5059,15 @@ local function findBacktrack(ent, now, ox, oy, oz)
 	local headY = cfg.bodyHigh - 0.15
 	local comfort = CC.Reach - cfg.backtrack.slack
 	local bestT, bestPoint, bestD = nil, nil, huge
-	local t, step = start, -0.03
+	local reachMax = CC.Reach + (bt.reachBoost > 0 and bt.reachBoost - 0.2 or 0)
+	local stepAbs = mmax(0.01, bt.searchStep)
+	local t, step = start, -stepAbs
 	while true do
 		if step < 0 and t < oldest then
 			if not cfg.backtrack.extrapolate then
 				break
 			end
-			t, step = start + 0.03, 0.03
+			t, step = start + stepAbs, stepAbs
 		end
 		if step > 0 and t > arrive then
 			break
@@ -4804,7 +5076,7 @@ local function findBacktrack(ent, now, ox, oy, oz)
 		local dx, dy, dz = px - ox, py + headY - oy, pz - oz
 		local hd2 = dx * dx + dz * dz
 		local dist = msqrt(hd2 + dy * dy)
-		if hd2 > 0.0025 and dist <= CC.Reach and dist < bestD and mabs(matan2(dy, msqrt(hd2))) <= maxPitch then
+		if hd2 > 0.0025 and dist <= reachMax and dist < bestD and (dist > CC.Reach or mabs(matan2(dy, msqrt(hd2))) <= maxPitch) then
 			bestT, bestPoint, bestD = t, V3(px, py + headY, pz), dist
 			if dist <= comfort then
 				break
@@ -4858,7 +5130,7 @@ end
 
 AS.myWin = function(kind, idx)
 	local style = (meta[myId] or refreshMetaOne(myId)).style
-	local set = style.windows[kind == 2 and "Heavy" or "M1"]
+	local set = style.windows[kind == 3 and "Brutality" or (kind == 2 and "Heavy" or "M1")] or style.windows.Heavy -- 3 = Brutality: наш M1 стал добиванием
 	if not set then
 		return nil
 	end
@@ -5026,13 +5298,16 @@ AS.send = function(ent, kind, point, tView, why)
 	local p = l.root.Position
 	local now = clock()
 	local ox, oy, oz = p.X, p.Y + SHOULDER, p.Z
-	local dv = point - V3(ox, oy, oz)
-	local dist = dv.Magnitude
+	local dist = (point - V3(ox, oy, oz)).Magnitude
 	local rewind = now + rtt - tView -- на столько сервер откатит цель, когда claim дойдёт
-	if dist > CC.Reach or rewind < -0.02 or rewind > AS.maxAge() + 0.01 then
+	local sx, sy, sz = AS.shiftOrigin(ox, oy, oz, point)
+	if not sx or rewind < -0.02 or rewind > AS.maxAge() + 0.01 then
 		emit(0, "btSkip", { ent = ent, dist = r3(dist), rewind = r3(rewind), why = why })
 		return false
 	end
+	local shifted = (V3(sx, sy, sz) - V3(ox, oy, oz)).Magnitude
+	ox, oy, oz = sx, sy, sz
+	local dv = point - V3(ox, oy, oz)
 	AS.forging = true -- хук CombatClaim.send пропускает только наши claim'ы
 	Packets.CombatClaim:send({
 		viewTime = mfloor(tView * 1000 - REPL_STATS.latency + 0.5),
@@ -5049,7 +5324,7 @@ AS.send = function(ent, kind, point, tView, why)
 	local lag = now - tView
 	local tr = tracks[ent]
 	local _, _, _, _, _, vx, vz = sampleAt(ent, tView)
-	emit(1, "backtrack", { ent = ent, kind = kind, rewind = r3(rewind), lag = r3(lag), ext = r3(mmax(0, tView - tr.t[tr.h])), spd = r2(msqrt(vx * vx + vz * vz)), dist = r3(dist), why = why, lead = AS.leadPick[ent] and AS.leadPick[ent].lead })
+	emit(1, "backtrack", { ent = ent, kind = kind, shift = shifted > 0.01 and r3(shifted) or nil, rewind = r3(rewind), lag = r3(lag), ext = r3(mmax(0, tView - tr.t[tr.h])), spd = r2(msqrt(vx * vx + vz * vz)), dist = r3(dist), why = why, lead = AS.leadPick[ent] and AS.leadPick[ent].lead })
 	local pick = AS.leadPick[ent]
 	if pick and vx * vx + vz * vz > cfg.backtrack.leadSpeed ^ 2 and now - pick.at < 1 then
 		AS.leadWait[ent] = { ctx = pick.ctx, lead = pick.lead, at = now }
@@ -6591,7 +6866,7 @@ AS.okiStep = function(now)
 	end
 	local m = meta[o.ent]
 	local hum = m and m.model and m.model:FindFirstChildOfClass("Humanoid")
-	if not (cfg.grab.auto and hum and hum.Health > 0 and tracks[o.ent]) or now - o.at > 2.8 then
+	if not (cfg.grab.auto and hum and hum.Health > 0 and tracks[o.ent]) or now - o.at > o.down + 1.2 then
 		AS.oki = nil
 		return
 	end
@@ -6600,10 +6875,10 @@ AS.okiStep = function(now)
 	end
 	local kind = hum.Health <= 11 and 1 or 2
 	local ws = AS.myWin(kind)
-	if ws and now >= o.at + cfg.grab.downFor - rtt - ws and Combat.ready() and Combat.canAct() and not Combat.isStunned() then
+	if ws and now >= o.at + o.down + 0.02 - rtt - ws and Combat.ready() and Combat.canAct() and not Combat.isStunned() then
 		if backtrackAttack(o.ent, kind, "oki") then
 			o.fired = true
-			emit(1, "oki", { ent = o.ent, kind = kind, hp = r3(hum.Health), after = r3(now - o.at) })
+			emit(1, "oki", { ent = o.ent, kind = kind, hp = r3(hum.Health), after = r3(now - o.at), down = r3(o.down), move = o.info and o.info.grab })
 		end
 	end
 end
@@ -8222,6 +8497,9 @@ AS.buildUI = function(ctx)
 	slider(s, "Edge Slack", cfg.backtrack, "slack", 0, 1, " st", "Prefer points with this much reach to spare.", 1, 2)
 	choice(s, "Rewind Limit", { "Default", "0.45 s", "0.6 s", "0.8 s", "1.2 s" }, cfg.backtrack, "maxAge", nil, nil, { 0, 0.45, 0.6, 0.8, 1.2 })
 	toggle(s, "Replace Native Hit", cfg.backtrack, "dropNative", "Scripted swings send only the backtracked hit.")
+	group(s, "Reach")
+	slider(s, "Reach Boost", cfg.backtrack, "reachBoost", 0, 5, " st", "Hits this much beyond normal reach: the claim origin moves toward the target.", 1, 1)
+	slider(s, "Search Step", cfg.backtrack, "searchStep", 10, 60, " ms", "History sampling step. Lower finds more points and costs more.", 1000)
 
 	s = card("Main", "Right", "Counter Attack", "Hits enemies who cannot dodge right now.")
 	master(s, cfg.counter, "enabled")
@@ -8231,6 +8509,7 @@ AS.buildUI = function(ctx)
 	group(s, "Movement")
 	toggle(s, "Approach", cfg.counter, "approach", "Steps in while the swing winds up.")
 	slider(s, "Pursue Range", cfg.counter, "pursue", 8, 40, " st")
+	slider(s, "Counter Gap", cfg.counter, "minGap", 100, 1000, " ms", "Minimum pause between two counters.", 1000)
 	choice(s, "Turn", { "instant", "snap" }, cfg.counter, "rotate", "instant holds the turn until you move.")
 
 	s = card("Main", "Left", "AutoGrab", "22-28 damage and a knockdown, every 30 s.")
@@ -8243,7 +8522,7 @@ AS.buildUI = function(ctx)
 	slider(s, "Steal Radius", cfg.grab, "thiefRange", 4, 40, " st", "Combo only if nobody else is this close to the victim.")
 	group(s, "Method")
 	toggle(s, "Dive Grab", cfg.grab, "dive", "Grab from a sprint. Usually misses.")
-	toggle(s, "Forged Grab Hit", cfg.grab, "forge", "Uses Backtrack when the native hitbox finds nobody.")
+	toggle(s, "Forged Grab Hit", cfg.grab, "forge", "Uses Backtrack when the native hitbox finds nobody. Needs Backtrack on.")
 
 	s = card("Main", "Right", "Attack Assist", "Walks you to the target while you are attacking.")
 	master(s, cfg.counter.chase, "enabled")
@@ -8398,7 +8677,8 @@ AS.buildUI = function(ctx)
 	keybind(s, function()
 		task.spawn(AS.bait)
 	end)
-	toggle(s, "Double Click Feint", cfg.feint, "double", "Clicking attack twice quickly cancels the swing.")
+	toggle(s, "Double Click Feint", cfg.feint, "double", "Clicking attack twice quickly cancels the swing. Needs Feint (Main) on.")
+	slider(s, "Double Click Window", cfg.feint, "doubleWindow", 100, 600, " ms", "Max pause between the two clicks.", 1000)
 
 	s = card("Movement", "Left", "Spin Punch", "Looks away mid-swing and snaps back for the hit.")
 	keybind(s, function()
@@ -8410,12 +8690,13 @@ AS.buildUI = function(ctx)
 	local paint = AS.paint
 	s = card("Visuals", "Left", "Drawings", "Master switch for the drawings on this tab.")
 	master(s, bt, "visualize")
+	toggle(s, "Messages", cfg, "toast", "Short notes in the middle of the screen, like Feint: too late.")
 
 	s = card("Visuals", "Right", "Target ESP", "Marks the current target.")
 	master(s, bt, "esp")
 	group(s, "Style")
 	choice(s, "Mode", { "stars", "circle", "starorbit" }, bt, "espMode")
-	slider(s, "Size", bt, "espSize", 50, 200, "%", nil, 100)
+	slider(s, "Size", bt, "espSize", 30, 300, "%", "Marker radius and star size.", 100)
 	slider(s, "Speed", bt, "espSpeed", 25, 300, "%", nil, 100)
 	colors(s, paint.esp, 100)
 	group(s, "Readability")
@@ -8428,18 +8709,51 @@ AS.buildUI = function(ctx)
 	color(s, "Highlight Color", paint.outline, "color")
 	slider(s, "Highlight Opacity", paint.outline, "alpha", 0, 100, "%", nil, 100)
 
-	s = card("Visuals", "Left", "Backtrack Ghosts", "Where the backtracked hit will land.")
+	s = card("Visuals", "Left", "Backtrack Ghosts", "Where the backtracked hit will land. Shown only while Backtrack (Main) is on.")
 	master(s, bt, "ghosts")
 	group(s, "Style")
 	choice(s, "Shape", { "ghost", "box", "both" }, bt, "style")
-	slider(s, "Count", bt, "ghostCount", 1, 10, "", "Fewer ghosts = more FPS.")
-	slider(s, "Show Range", bt, "ghostRange", 6, 40, " st")
+	slider(s, "Ghost Count", bt, "ghostCount", 1, 10, "", "Drawn copies only, the hit does not change. Fewer = more FPS.")
+	slider(s, "Ghost Distance", bt, "ghostRange", 6, 40, " st", "Ghosts hide when the target is farther.")
+	slider(s, "Show Delay", bt, "ghostDelay", 0, 1, " s", "Ghosts of a new target appear after this long.", 1, 2)
 	slider(s, "Minimum Gap", bt, "ghostMinMove", 0, 6, " st", "Overlapping ghosts are not drawn.", 1, 1)
 	slider(s, "Update Rate", bt, "ghostHz", 5, 60, " Hz")
 	toggle(s, "Accessories", bt, "ghostAccessories")
 	colors(s, paint.ghost, 200)
 	color(s, "Server Position", paint, "future")
 	color(s, "Out Of Reach", paint, "miss")
+
+	local function crumbCard(side, title, text, tc, pk, who, withRange)
+		s = card("Visuals", side, title, text)
+		master(s, tc, "enabled")
+		group(s, "Style")
+		choice(s, "Style", { "line", "particles" }, tc, "style", "Ribbon, or particles left behind.")
+		choice(s, "Position", { "head", "feet" }, tc, "at", "Where on the body it is drawn.")
+		if withRange then
+			slider(s, "Distance", tc, "range", 6, 40, " st", "Not drawn when the target is farther.")
+		end
+		colors(s, paint[pk], 100)
+		group(s, "Particles")
+		choice(s, "Particle", { "stars", "drops", "sparks" }, tc, "shape")
+		choice(s, "Motion", { "fall", "rise", "scatter" }, tc, "motion", "fall drops down, rise floats up, scatter flies apart.")
+		slider(s, "Size", tc, "size", 25, 300, "%", "Also the ribbon width.", 100)
+		slider(s, "Speed", tc, "speed", 25, 300, "%", "How fast they fly apart.", 100)
+		slider(s, "Count", tc, "count", 10, 400, "", "Most particles alive at once.")
+		slider(s, "Density", tc, "density", 25, 300, "%", "Particles per distance moved.", 100)
+		slider(s, "Lifetime", tc, "life", 25, 300, "%", nil, 100)
+		s:Button({
+			Name = "Preview",
+			Callback = function()
+				if not (bt.visualize and tc.style == "particles") then
+					AS.toast("Breadcrumbs: particles are off")
+				else
+					AS.trailPreview(who)
+				end
+			end,
+		})
+	end
+	crumbCard("Left", "Target Breadcrumbs", "Where the target has just been.", cfg.crumbs.target, "trail", "target", true)
+	crumbCard("Right", "Self Breadcrumbs", "Where you have just been.", cfg.crumbs.self, "selfTrail", "self", false)
 
 	s = card("Visuals", "Right", "Enemy States", "Icons above the target.")
 	toggle(s, "Cannot Dodge", bt.icons, "NoDodge", "Weave on cooldown or stunned.")
@@ -8448,6 +8762,7 @@ AS.buildUI = function(ctx)
 	toggle(s, "Feinter", bt.icons, "Feint", "Often cancels swings.")
 	toggle(s, "Dangerous", bt.icons, "Danger", "Lands more than the model expects.")
 	choice(s, "Icon Style", { "glass", "tile" }, bt, "iconStyle")
+	slider(s, "Hit Icon Time", bt, "visTime", 0.3, 3, " s", "How long Backtrack Hit stays after your hit.", 1, 2)
 	colors(s, paint.icons, 100)
 	group(s, "Profile Thresholds")
 	slider(s, "Reflex Time", cfg.profile, "reflex", 100, 600, " ms", nil, 1000)
