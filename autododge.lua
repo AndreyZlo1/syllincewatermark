@@ -97,7 +97,6 @@ local cfg = {
 	model = "New", -- веса логистической модели: "New" | "Old" (см. MODEL)
 	chance = 1, -- доля замахов по нам, на которые реагируем (weave и уход)
 	fov = { angle = 360 }, -- уворот только от атакующих в этом секторе перед персонажем; 360 = от всех
-	toast = true, -- короткие сообщения по центру экрана («Feint: too late», смена режима)
 	panel = true, -- панель статистики (видна, пока идёт фарм)
 	dryRun = false, -- считать и логировать, weave не слать (ворота canAct/кулдаун тоже не режут)
 
@@ -673,7 +672,7 @@ local swingSeq = 0
 local weaveLock = {} -- [ent] = момент, когда у него снова появится weave
 local nextCounterAt = 0
 -- состояние ассиста одной таблицей (у главного чанка Luau лимит 200 локалов — новые top-level local не плодим)
-local AS = { wAt = {}, swAt = {}, lastSwing = -9, lastPress = -9, hitByMe = {}, foughtAt = {}, farmFace = nil, faceCur = nil, faceAt = 0, follow = nil, farmOn = false, lockKind = {}, wObs = {}, fastWeave = {}, cloneCount = 0, nativeDropped = 0, forging = false, grabAt = {}, swingKind = nil, swingIndex = 1, swingSentAt = -9, cancelledAt = -9, react = {}, scriptUntil = 0, sweptAt = -9, first = 0, claimed = false, forged = false, target = nil, targetAt = -9, punchAt = -9, wasReady = true, pinEnt = nil, pinUntil = 0, facing = false, prof = { on = false, t = {}, n = {}, mx = {} } }
+local AS = { toastMsg = nil, toastAt = -9, wAt = {}, swAt = {}, lastSwing = -9, lastPress = -9, hitByMe = {}, foughtAt = {}, farmFace = nil, faceCur = nil, faceAt = 0, follow = nil, farmOn = false, lockKind = {}, wObs = {}, fastWeave = {}, cloneCount = 0, nativeDropped = 0, forging = false, grabAt = {}, swingKind = nil, swingIndex = 1, swingSentAt = -9, cancelledAt = -9, react = {}, scriptUntil = 0, sweptAt = -9, first = 0, claimed = false, forged = false, target = nil, targetAt = -9, punchAt = -9, wasReady = true, pinEnt = nil, pinUntil = 0, facing = false, prof = { on = false, t = {}, n = {}, mx = {} } }
 -- свои звуки попадания и удачного доджа (список из Gakuran/visuals); выбор клавишами ; и ' или кнопками в панели
 AS.SOUND_ORDER = { "Off", "Fatality", "Minecraft XP", "Minecraft Hit", "Minecraft Egg", "Minecraft Bow", "Click", "Bell", "Neverlose", "Primordial", "uwu", "swish", "bone crack", "SuccessFX", "Boom Meme", "Satan nudge", "church bell", "tuff Shot" }
 AS.SOUNDS = { Fatality = 115982072912004, ["Minecraft XP"] = 15181891182, ["Minecraft Hit"] = 73571339886360, ["Minecraft Egg"] = 134530432300459, ["Minecraft Bow"] = 111481862692779, Click = 95635059379804, Bell = 124010691633262, Neverlose = 139452805868562, Primordial = 97511223764004, uwu = 8323804973, swish = 9119689914, ["bone crack"] = 114739399228816, SuccessFX = 18448089848, ["Boom Meme"] = 5058160717, ["Satan nudge"] = 9125561684, ["church bell"] = 94148281549987, ["tuff Shot"] = 75930687498135 }
@@ -4768,16 +4767,16 @@ local function radiusFrame(now, dt)
 		end
 	end
 	RAD.k += (near - RAD.k) * (1 - math.exp(-dt * 10))
-	local f = clamp(1 - (now - AS.lastSwing) / 0.35, 0, 1)
-	local a = rc.alpha * (1 + 0.9 * RAD.k) + 0.3 * f
+	local swing = clamp(1 - (now - AS.lastSwing) / 0.35, 0, 1)
+	local a = rc.alpha * (1 + 0.9 * RAD.k) + 0.3 * swing
 	-- тонкая линия + узкая тёмная подложка для контраста (без свечения); цвет перетекает вокруг кольца и медленно дрейфует
 	local hue = now * 0.07
-	local Rf = R * (1 + 0.04 * f)
+	local Rf = R * (1 + 0.04 * swing)
 	local la = mmin(1, a * 1.8)
 	local lift = 0.05
 	local vcx, vcy, vcz = vis.cx, vis.cy, vis.cz
 	local rx, ry, rz, ux, uy, uz, lx, ly, lz = vis.rx, vis.ry, vis.rz, vis.ux, vis.uy, vis.uz, vis.lx, vis.ly, vis.lz
-	local f, hx, hy = vis.f, vis.vpx * 0.5, vis.vpy * 0.5
+	local focal, hx, hy = vis.f, vis.vpx * 0.5, vis.vpy * 0.5
 	local psx, psy, pdepth, pwx, pwy, pwz
 	for k = 0, RAD_N do
 		local i = k % RAD_N + 1
@@ -4786,7 +4785,7 @@ local function radiusFrame(now, dt)
 		local depth = dx * lx + dy * ly + dz * lz
 		local sx, sy
 		if depth >= NEAR then
-			sx, sy = hx + (dx * rx + dy * ry + dz * rz) / depth * f, hy - (dx * ux + dy * uy + dz * uz) / depth * f
+			sx, sy = hx + (dx * rx + dy * ry + dz * rz) / depth * focal, hy - (dx * ux + dy * uy + dz * uz) / depth * focal
 		end
 		if pwx then
 			local col = AS.grad("radius", hue + mabs(1 - 2 * k / RAD_N)) -- симметрично вокруг кольца: на стыке нет скачка цвета
@@ -4795,9 +4794,9 @@ local function radiusFrame(now, dt)
 				pLine(psx, psy, sx, sy, PAL.ink, 3.2 * kk, la * 0.35, 0)
 				pLine(psx, psy, sx, sy, col, 1.5 * kk, la, 1)
 			elseif sx or psx then
-				local a, b = V3(pwx, pwy, pwz), V3(wx, wy, wz) -- один конец за камерой: общий путь с отсечением по near-плоскости
-				seg3(a, b, PAL.ink, 3.2, la * 0.35, 0)
-				seg3(a, b, col, 1.5, la, 1)
+				local va, vb = V3(pwx, pwy, pwz), V3(wx, wy, wz) -- один конец за камерой: общий путь с отсечением по near-плоскости
+				seg3(va, vb, PAL.ink, 3.2, la * 0.35, 0)
+				seg3(va, vb, col, 1.5, la, 1)
 			end
 		end
 		psx, psy, pdepth, pwx, pwy, pwz = sx, sy, depth, wx, wy, wz
@@ -4836,11 +4835,19 @@ local function toastFrame(now)
 	o.Visible = true
 end
 
+-- Сообщения игроку. Через лоадер — его notify (ctx.notify), без лоадера — текст Drawing по центру экрана.
+-- Одинаковое сообщение подряд не повторяем (ролл/депозит в цикле фарма не должен заваливать экран)
 AS.toast = function(msg)
-	if not cfg.toast then
+	local now = clock()
+	if AS.toastMsg == msg and now - AS.toastAt < 1.5 then
 		return
 	end
-	TOAST.text, TOAST.t0 = msg, clock()
+	AS.toastMsg, AS.toastAt = msg, now
+	if AS.notify then
+		task.spawn(AS.notify, "AutoDodge", msg) -- новый поток: из потока, звавшего игровые функции, права урезаны
+		return
+	end
+	TOAST.text, TOAST.t0 = msg, now
 end
 
 local function visFrame(dt)
@@ -8467,6 +8474,7 @@ end
 
 -- ============================================================ UI лоадера (MacLib): Main / AutoDodge / AutoFarm / Movement / Visuals / Misc / Debug
 AS.buildUI = function(ctx)
+	AS.notify = ctx.notify
 	local tabs = ctx.tabs
 	local titles = {} -- название карточки входит во флаг, иначе все "Enabled" делили бы один ключ конфига
 	local function flag(s, name)
@@ -8777,7 +8785,6 @@ AS.buildUI = function(ctx)
 	local paint = AS.paint
 	s = card("Visuals", "Left", "Drawings", "Master switch for the drawings on this tab.")
 	master(s, bt, "visualize")
-	toggle(s, "Messages", cfg, "toast", "Short notes in the middle of the screen, like Feint: too late.")
 
 	s = card("Visuals", "Right", "Target ESP", "Marks the current target.")
 	master(s, bt, "esp")
