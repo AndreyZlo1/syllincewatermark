@@ -4837,17 +4837,18 @@ end
 
 -- Сообщения игроку. Через лоадер — его notify (ctx.notify), без лоадера — текст Drawing по центру экрана.
 -- Одинаковое сообщение подряд не повторяем (ролл/депозит в цикле фарма не должен заваливать экран)
-AS.toast = function(msg)
+AS.toast = function(title, msg)
 	local now = clock()
-	if AS.toastMsg == msg and now - AS.toastAt < 1.5 then
+	local key = title .. msg
+	if AS.toastMsg == key and now - AS.toastAt < 1.5 then
 		return
 	end
-	AS.toastMsg, AS.toastAt = msg, now
+	AS.toastMsg, AS.toastAt = key, now
 	if AS.notify then
-		task.spawn(AS.notify, "AutoDodge", msg) -- новый поток: из потока, звавшего игровые функции, права урезаны
+		task.spawn(AS.notify, title, msg) -- новый поток: из потока, звавшего игровые функции, права урезаны
 		return
 	end
-	TOAST.text, TOAST.t0 = msg, now
+	TOAST.text, TOAST.t0 = title .. ": " .. msg, now
 end
 
 local function visFrame(dt)
@@ -5353,11 +5354,11 @@ AS.cancelSwing = function(why, way)
 	local now = clock()
 	local left = AS.cancelLeft(now)
 	if not left then
-		AS.toast("Feint: too late") -- claim уже ушёл: удар засчитан, отменять нечего
+		AS.toast("Feint", "Too late") -- claim уже ушёл: удар засчитан, отменять нечего
 		return false
 	end
 	if now < nextWeaveAt or not canWeaveNow() then
-		AS.toast("Feint: weave unavailable")
+		AS.toast("Feint", "Weave unavailable")
 		return false
 	end
 	if left <= 0 then
@@ -5368,7 +5369,7 @@ AS.cancelSwing = function(why, way)
 	Combat.weave(way or AS.feintWay())
 	Net.flush()
 	if Move.dash == dash0 then
-		AS.toast("Feint: weave rejected")
+		AS.toast("Feint", "Weave rejected")
 		return false
 	end
 	nextWeaveAt = now + WEAVE.Every
@@ -5379,7 +5380,6 @@ AS.cancelSwing = function(why, way)
 		AS.follow = { at = now, untilT = now + 2 } -- повторная атака, см. followTick
 	end
 	emit(1, "feint", { why = why, left = r3(left) })
-	AS.toast("Feint (" .. why .. ")")
 	return true
 end
 
@@ -5673,7 +5673,6 @@ AS.buyTick = function(now)
 		emit(1, "buy", { ok = ok, code = code, cash = had })
 		if ok and code == 0 then
 			AS.session.rolls += 1
-			AS.toast("Roll bought ($" .. Config.Rolls.Cash .. ")")
 		end
 	end)
 end
@@ -6813,7 +6812,7 @@ AS.bankStep = function(now, mp)
 				local ok, code = Packets.BankMove:call({ teller = teller:GetAttribute("Teller"), act = act, amount = amount })
 				emit(1, "bank", { act = act, amount = amount, code = ok and code or -1 })
 				if ok and code == 0 then
-					AS.toast((act == 1 and "Deposited $" or "Withdrew $") .. amount)
+					AS.toast("AutoFarm", (act == 1 and "Deposited $" or "Withdrew $") .. amount)
 				else
 					F.bankAfter = clock() + 60
 				end
@@ -7848,7 +7847,7 @@ local conns = {
 		for kind, key in { hit = cfg.keys.hitSound, dodge = cfg.keys.dodgeSound } do
 			if not processed and input.KeyCode == key then
 				AS.soundNext(kind, 1)
-				AS.toast(kind .. " sound: " .. AS.sound[kind])
+				AS.toast("Sounds", kind .. ": " .. AS.sound[kind])
 			end
 		end
 	end),
@@ -8229,7 +8228,7 @@ AS.bait = function()
 		return
 	end
 	if clock() < nextWeaveAt or not canWeaveNow() then
-		AS.toast("Bait: weave unavailable")
+		AS.toast("Bait", "Weave unavailable")
 		return
 	end
 	local ws = AS.myWin(1)
@@ -8839,7 +8838,7 @@ AS.buildUI = function(ctx)
 			Name = "Preview",
 			Callback = function()
 				if not (bt.visualize and tc.style == "particles") then
-					AS.toast("Breadcrumbs: particles are off")
+					AS.toast("Breadcrumbs", "Particles are off")
 				else
 					AS.trailPreview(who)
 				end
@@ -8876,7 +8875,7 @@ AS.buildUI = function(ctx)
 		Name = "Preview",
 		Callback = function()
 			if not (bt.visualize and bt.hitParticles) then
-				AS.toast("Hit Particles are off")
+				AS.toast("Hit Particles", "Turned off")
 			else
 				AS.hitPreview()
 			end
@@ -9074,14 +9073,14 @@ AS.toggleWhitelist = function()
 	local m = AS.espEnt and meta[AS.espEnt]
 	local pl = m and m.model and Players:GetPlayerFromCharacter(m.model)
 	if not pl then
-		AS.toast("Whitelist: нет цели TargetESP")
+		AS.toast("Whitelist", "No Target ESP target")
 		return
 	end
 	local key = pl.Name:lower()
 	AS.wlNames[key] = (not AS.wlNames[key]) or nil
 	table.clear(AS.friendCache)
 	AS.wlSave()
-	AS.toast("Whitelist " .. (AS.wlNames[key] and "+ " or "- ") .. pl.Name)
+	AS.toast("Whitelist", (AS.wlNames[key] and "Added " or "Removed ") .. pl.Name)
 	if AS.wlRefresh then
 		task.spawn(AS.wlRefresh)
 	end
@@ -9137,41 +9136,41 @@ unlisten[#unlisten + 1] = (function()
 		elseif input.KeyCode == k.assist then
 			local next = { smart = "always", always = "off", off = "smart" }
 			cfg.assist.feint = next[cfg.assist.feint]
-			AS.toast("Assist feint: " .. cfg.assist.feint)
+			AS.toast("Assist Feint", cfg.assist.feint)
 		elseif input.KeyCode == k.strafe then
 			cfg.strafe.enabled = not cfg.strafe.enabled
-			AS.toast("Attack strafe: " .. (cfg.strafe.enabled and "on" or "off"))
+			AS.toast("Attack Strafe", cfg.strafe.enabled and "on" or "off")
 		elseif input.KeyCode == k.grab then
 			cfg.grab.auto = not cfg.grab.auto
-			AS.toast("AutoGrab: " .. (cfg.grab.auto and "on" or "off"))
+			AS.toast("AutoGrab", cfg.grab.auto and "on" or "off")
 		elseif input.KeyCode == k.kite then
 			AS.kiteHeld = true
 		elseif input.KeyCode == Enum.KeyCode.Space then
 			AS.jumpMacro()
 		elseif input.KeyCode == k.style then
 			bt.style = nextOf(STYLES, bt.style)
-			AS.toast("Backtrack: " .. bt.style)
+			AS.toast("Backtrack", bt.style)
 		elseif input.KeyCode == k.esp then
 			bt.espMode = nextOf(ESPS, bt.espMode)
-			AS.toast("TargetESP: " .. bt.espMode)
+			AS.toast("Target ESP", bt.espMode)
 		elseif input.KeyCode == k.whitelist then
 			AS.toggleWhitelist()
 		elseif input.KeyCode == k.farm then
 			AS.farmSet(not AS.farmOn)
-			AS.toast("AutoFarm: " .. (AS.farmOn and "on" or "off"))
+			AS.toast("AutoFarm", AS.farmOn and "on" or "off")
 		elseif input.KeyCode == k.hitfx then
 			bt.hitFx = nextOf(HITFX, bt.hitFx)
-			AS.toast("HitParticles: " .. bt.hitFx)
+			AS.toast("Hit Particles", bt.hitFx)
 		elseif input.KeyCode == k.icons then
 			bt.iconStyle = bt.iconStyle == "glass" and "tile" or "glass"
-			AS.toast("Icons: " .. bt.iconStyle)
+			AS.toast("Icons", bt.iconStyle)
 		elseif input.KeyCode == k.limit then
 			bt.maxAge = nextOf(LIMITS, bt.maxAge)
-			AS.toast(string.format("Backtrack limit: %.2fs%s", AS.maxAge(), bt.maxAge == 0 and " (default)" or " (test)"))
+			AS.toast("Backtrack", string.format("Limit %.2fs%s", AS.maxAge(), bt.maxAge == 0 and " (default)" or " (test)"))
 			emit(1, "rewindLimit", { maxAge = r3(AS.maxAge()) })
 		elseif input.KeyCode == k.radius then
 			cfg.radius.enabled = not cfg.radius.enabled
-			AS.toast("Attack radius: " .. (cfg.radius.enabled and "on" or "off"))
+			AS.toast("Attack Radius", cfg.radius.enabled and "on" or "off")
 
 		end
 	end, "input"))
