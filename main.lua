@@ -1,6 +1,6 @@
 --[[
 Main для Fight In A Town (то, что не поместилось в autododge.lua).
-Movement: Speed, High Jump, Fly, Auto Sprint. Visuals: ESP + Combat Focus. Misc: Atmosphere, Fog, Post Effects, Unlock Emotes.
+Movement: Speed, High Jump, Fly, Auto Sprint. Visuals: ESP + Combat Focus. Misc: Atmosphere, Fog, Post Effects, Unlock Emotes, Flips (Unlock, Perfect).
 Запуск через лоадер: чанк возвращает функцию (Lib, Core) → { buildUI(ctx), stop }.
 
 Мувмент строится только на CFrame и Velocity корня: они реплицируются штатно и не выдают себя флагами.
@@ -33,7 +33,10 @@ local PlayerData = require(Shared:WaitForChild("PlayerData"))
 local Styles = require(Shared:WaitForChild("Styles"))
 local Packets = require(Shared:WaitForChild("Packets"))
 -- в прыжке игра падает со своей гравитацией (Movement.Jump.Gravity), а не с Workspace.Gravity: на 196 прыжок выходил в 2 раза выше заданного
-local JUMP_GRAVITY = require(Shared:WaitForChild("Config")).Movement.Jump.Gravity
+local Config = require(Shared:WaitForChild("Config"))
+local JUMP_GRAVITY = Config.Movement.Jump.Gravity
+-- пасс, за который игра продаёт трюки (Flips)
+local FLIP_PASS = Config.Movement.Tricks.Pass
 
 -- Игра убирает PlayerScripts после старта: контроллеры берём из уже загруженных модулей
 local function controller(name)
@@ -48,6 +51,7 @@ local Move = controller("MovementController")
 local Combat = controller("CombatController")
 local EmoteCtl = controller("EmoteController")
 local Gangs = controller("GangController")
+local Passes = controller("Passes")
 
 -- begin(эмоция, true): проигрыш без пакета на сервер (так игра показывает эмоции, которые ей прислал сервер)
 local function findUpvalue(fn, name)
@@ -888,11 +892,7 @@ local function atmStep(dt)
 
 end
 
--- ===================================================== Unlock Emotes
--- Что эмоция твоя, игра читает из PlayerData.Emotes (строка с id): по ней EmoteController пускает play, а меню
--- красит карточки купленными. Подменяем это значение только у себя на клиенте, сервер его не видит.
--- Чужие эмоции играем принудительно (begin(entry, true)): пакет на сервер не уходит. Иначе сервер не подтвердит
--- эмоцию, и игра её оборвёт через Config.Emotes.Guess.
+-- EMOTE UNLOCK FUCK SAKE
 local EMO = { on = false, owned = {} }
 
 local function playForced(id)
@@ -977,10 +977,166 @@ local function emoteUnlock(on)
 	end
 end
 
+-- ===================================================== Unlock Flips
+-- Трюки гейтит пасс: TrickController.begin выходит, если Passes.owns(Tricks.Pass) ложно, а клавиши и HUD смотрят на тот же Passes.owns.
+-- Passes.lend(id, true) помечает пасс одолженным (так игра сама даёт потрогать трюки в туториале) и рассылает changed, поэтому
+-- всё, что слушает Passes.observe, включая MovementController.tricksLocked, открывается без нашего кода в игровых функциях.
+local FLIP = { on = false }
+
+local function flipUnlock(on)
+	if on == FLIP.on then
+		return
+	end
+	FLIP.on = on
+	if on then
+		Passes.lend(FLIP_PASS, true)
+		-- туториал снимает одолженный пасс на выходе: возвращаем
+		FLIP.conn = Passes.changed:Connect(function(id, owned)
+			if id == FLIP_PASS and not owned then
+				Passes.lend(FLIP_PASS, true)
+			end
+		end)
+	else
+		FLIP.conn:Disconnect()
+		Passes.lend(FLIP_PASS, false)
+	end
+end
+
+-- ===================================================== Perfect Flips
+-- Флип делается зажатием клавиши: после Tricks.Window зажатие группирует тело и крутит его (TrickPhysics.spin), отпускание раскрывает,
+-- а на касании земли игра смотрит наклон от вертикали (tilt): больше CleanAngle даёт спотыкание, больше LandAngle даёт падение.
+-- Время зажатия считаем сами: клон вращения (то же TrickPhysics, что у игры) гоняем вперёд до предсказанного касания и берём момент отпускания,
+-- при котором ровно один оборот и наименьший наклон с запасом +-0.04 с на касание. Выполняет это сама игра через state.auto
+-- (штатные «нажать в окне и держать hold секунд», как в её отладочной команде trick auto), пакеты уходят те же, что при ручном зажатии.
+local PF = { on = false }
+local TrickCtl = controller("TrickController")
+local TrickPhysics = require(Shared:WaitForChild("TrickPhysics"))
+local FallModel = require(Shared:WaitForChild("FallModel"))
+local TRICKS = Config.Movement.Tricks
+local flightParams = RaycastParams.new()
+flightParams.FilterType = Enum.RaycastFilterType.Exclude
+flightParams.RespectCanCollide = true
+if Config.Collision.Mode ~= "Engine" then
+	flightParams.CollisionGroup = Config.Collision.Group
+end
+
+-- первый апвэлью TrickController._touched это текущий трюк игрока (nil вне трюка), второй touchDown
+assert(type(debug.getupvalue(TrickCtl._touched, 2)) == "function", "[Main] TrickController: upvalue layout changed")
+-- таблица «клавиша зажата» (Flip/Left/Right): InputEnded зовёт onKey(false) только если там true
+for _, v in debug.getupvalues(TrickCtl.Start) do
+	if type(v) == "table" and type(rawget(v, "Flip")) == "boolean" and rawget(v, "Left") ~= nil then
+		PF.keys = v
+		break
+	end
+end
+assert(PF.keys, "[Main] TrickController: key table not found")
+
+-- сколько секунд до земли: тот же счёт, что у airLeft в игре
+local function flightLeft(st)
+	local root = st.root
+	flightParams.FilterDescendantsInstances = { st.show.model }
+	local hit = Workspace:Raycast(root.Position, V3(0, -500, 0), flightParams)
+	local height = hit and root.Position.Y - st.feet - hit.Position.Y or 500
+	local vy, t = root.AssemblyLinearVelocity.Y, 0
+	while height > 0 and t < 3 do
+		vy -= FallModel.gravity(-vy) / 60
+		height += vy / 60
+		t += 1 / 60
+	end
+	return t
+end
+
+local function cloneSpin(spin)
+	local c = table.clone(spin)
+	c.times = table.clone(spin.times)
+	c.states = table.clone(spin.states)
+	return c
+end
+
+-- через сколько секунд после начала зажатия отпускать; nil, если чистого оборота до касания не выходит
+local function perfectHold(st)
+	local show = st.show
+	local press = st.takeoffAt - st.startedAt + TRICKS.Window
+	local land = os.clock() - st.startedAt + flightLeft(st)
+	local base, from
+	if show.spin then
+		base, from = cloneSpin(show.spin), show.spinAt -- клавиша была зажата ещё на земле: вращение уже идёт без группировки
+	else
+		base, from = TrickPhysics.spin(show.trick, show.side, show.speed, show.yaw + show.turn, 1, false), press
+	end
+	local on, T = press - from, land - from
+	TrickPhysics.toggle(base, on, true)
+
+	local function scan(lo, hi, dt)
+		local run = cloneSpin(base)
+		local bestT, bestScore
+		local t = lo
+		while t <= hi do
+			TrickPhysics.advance(run, t)
+			local try = cloneSpin(run)
+			TrickPhysics.toggle(try, t, false)
+			local worst, turns = 0, 0
+			for i, at in { T - 0.04, T, T + 0.04 } do
+				TrickPhysics.advance(try, at)
+				worst = math.max(worst, TrickPhysics.tilt(try))
+				if i == 2 then
+					turns = TrickPhysics.turns(try)
+				end
+			end
+			if turns >= 0.9 and turns <= 1.25 and (not bestScore or worst < bestScore) then
+				bestT, bestScore = t, worst
+			end
+			t += dt
+		end
+		return bestT, bestScore
+	end
+
+	local lo, hi = on + 0.1, T - 0.06
+	local t = scan(lo, hi, 0.03)
+	if not t then
+		return nil
+	end
+	local fine, score = scan(math.max(t - 0.03, lo), math.min(t + 0.03, hi), 0.006)
+	if not fine or score > TRICKS.CleanAngle * 0.7 then
+		return nil
+	end
+	return fine - on
+end
+
+local function perfectStep()
+	local st = debug.getupvalue(TrickCtl._touched, 1)
+	if not st then
+		PF.seen, PF.auto = nil, nil
+		return
+	end
+	if st.phase ~= "air" then
+		return
+	end
+	if st ~= PF.seen then
+		PF.seen = st
+		PF.auto = nil
+		-- только флип с земли и только когда игра сама ничего не ведёт (цепочки, отладка)
+		if st.key == "Flip" and st.show.startup > 0 and not st.auto then
+			local hold = perfectHold(st)
+			if hold then
+				PF.auto = { pressed = false, released = false, stop = 0, press = TRICKS.Window, hold = hold }
+				st.auto = PF.auto
+			end
+		end
+	end
+	-- пока держим сами, отпускание клавиши игроком не должно обрывать зажатие
+	if PF.auto and st.auto == PF.auto and not PF.auto.released then
+		PF.keys[st.key] = false
+	end
+end
+
 -- ===================================================== шаг рендера (после игровых обновлений камеры и Lighting)
 RunService:BindToRenderStep("MainStep", Enum.RenderPriority.Last.Value, function(dt)
 	espStep(dt)
 	atmStep(dt)
+	if PF.on then
+		perfectStep()
+	end
 end)
 
 -- ===================================================== UI
@@ -1146,7 +1302,7 @@ function M.buildUI(ctx)
 	end, function(v)
 		cfg.esp.enabled = v
 	end)
-	choice(s, "Color By", { "Gang", "Relation", "Fixed" }, cfg.esp, "colorBy", nil, { "gang", "relation", "fixed" })
+	choice(s, "Color By", { "Gang", "Relation", "Fixed" }, cfg.esp, "colorBy", nil, nil, { "gang", "relation", "fixed" })
 	slider(s, "Max Distance", cfg.esp, "distance", 50, 2000, " st")
 	slider(s, "Opacity", cfg.esp, "opacity", 10, 100, "%", nil, 100)
 	group(s, "Box")
@@ -1188,6 +1344,22 @@ function M.buildUI(ctx)
 			Callback = emoteUnlock,
 		}, flag(s, "Enabled"))
 
+		-- ================================================== Misc: Flips
+		s = card("Misc", "Right", "Flips")
+		s:Toggle({
+			Name = "Unlock Flips",
+			Default = false,
+			Callback = flipUnlock,
+		}, flag(s, "UnlockFlips"))
+		note(s, "Opens the Flips pass: flip, open flip, twists and shuriken on their keys.")
+		s:Toggle({
+			Name = "Perfect Flips",
+			Default = false,
+			Callback = function(v)
+				PF.on = v
+			end,
+		}, flag(s, "PerfectFlips"))
+		note(s, "Tap the flip key from the ground: it holds and lets go for you, one clean flip.")
 
 		-- ================================================== Misc: Atmosphere
 		local lightEls = {}
@@ -1318,6 +1490,8 @@ function M.stop()
 	end
 	-- игровой EmoteController.stop лезет в код игры и урезает права потока: в отдельный, чтобы остальные модули выгрузились целиком
 	task.spawn(emoteUnlock, false)
+	task.spawn(flipUnlock, false)
+	PF.on = false
 end
 
 return function()

@@ -5655,7 +5655,7 @@ local CollectionService = game:GetService("CollectionService")
 
 local buy = { at = 0, busy = false }
 AS.buyTick = function(now)
-	if not cfg.autoBuy.enabled or not Config.Rolls.Enabled or buy.busy or now < buy.at then
+	if not AS.farmOn or not cfg.autoBuy.enabled or not Config.Rolls.Enabled or buy.busy or now < buy.at then
 		return
 	end
 	buy.at = now + 1
@@ -8739,7 +8739,7 @@ AS.buildUI = function(ctx)
 	slider(s, "HP Spare", cfg.snipe, "spare", 0, 40, " hp", "Victim HP above your heavy that is still worth waiting for.")
 	slider(s, "Max Wait", cfg.snipe, "maxWait", 1, 20, " s")
 
-	s = card("AutoFarm", "Left", "Auto Roll", "Spends in-game cash on rolls as soon as you can afford one.")
+	s = card("AutoFarm", "Left", "Auto Roll", "While AutoFarm is on, spends in-game cash on rolls as soon as you can afford one.")
 	master(s, cfg.autoBuy, "enabled")
 
 	s = card("AutoFarm", "Right", "Stats Panel", "Money, kills and hits while farming. Drag it by the header.")
